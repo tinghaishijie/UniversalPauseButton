@@ -36,6 +36,9 @@ All values live under `HKCU\Software\UniversalPauseButton`. Out-of-range values 
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | Hide the pointer after this many ms without a real move. |
 | `CursorMoveThreshold` | DWORD | `0` | 0–200 | Minimum pixel delta before a move counts (raise to ignore stick drift / jitter). |
 | `HideCursorOnAppSwitch` | DWORD | `1` | 0–1 | Re-hide the pointer immediately on foreground/app changes instead of waiting for the idle timeout. |
+| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | Only hide the pointer while the Xbox full-screen experience (Xbox Mode / FSE) is active; on the desktop the pointer behaves normally. Set to 0 to hide everywhere. |
+
+Cursor hiding is gated on the official `IsGamingFullScreenExperienceActive()` API (`api-ms-win-gaming-experience-l1-1-0`), so it follows the actual Xbox Mode state rather than a process name — it also works when the FSE home app is a third-party shell (OmniConsole, Playnite, Steam Big Picture, ...). Leaving Xbox Mode restores the pointer within ~250 ms. On Windows builds without that API, Xbox Mode counts as never active, so keep `HideCursorOnlyInXboxMode` at 1 only if you actually use FSE.
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -81,6 +84,9 @@ The keyboard hotkey keeps working in the Xbox full-screen experience (FSE) becau
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | 无真实移动超过该毫秒数后隐藏指针。 |
 | `CursorMoveThreshold` | DWORD | `0` | 0–200 | 移动被计为有效前的最小像素位移（调大可忽略摇杆漂移/抖动）。 |
 | `HideCursorOnAppSwitch` | DWORD | `1` | 0–1 | 切换前台/应用时立即隐藏指针，而不必等待空闲超时。 |
+| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | 仅在 Xbox 全屏体验（Xbox 模式 / FSE）激活时隐藏指针；回到桌面时指针恢复正常。设为 0 则任何时候都隐藏。 |
+
+隐藏指针的判定使用官方 API `IsGamingFullScreenExperienceActive()`（`api-ms-win-gaming-experience-l1-1-0`），跟随真实的 Xbox 模式状态而非进程名，因此当 FSE 主页应用是第三方外壳（OmniConsole、Playnite、Steam Big Picture 等）时同样有效。退出 Xbox 模式后约 250 毫秒内自动恢复指针。若 Windows 版本不提供该 API，则视为从未进入 Xbox 模式（此时如需该功能请把本项设为 0）。
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
