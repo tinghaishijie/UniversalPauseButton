@@ -44,6 +44,11 @@ typedef LONG(NTAPI* _NtSuspendProcess) (IN HANDLE ProcessHandle);
 typedef LONG(NTAPI* _NtResumeProcess) (IN HANDLE ProcessHandle);
 typedef HWND(NTAPI* _HungWindowFromGhostWindow) (IN HWND GhostWindowHandle);
 
+// api-ms-win-gaming-experience-l1-1-0.dll (Windows 11 gaming handheld / Xbox Mode).
+// Returns TRUE while the Xbox full-screen experience (FSE) is the active experience.
+// Resolved dynamically so the app still runs on Windows builds without the API set.
+typedef BOOL(WINAPI* _IsGamingFullScreenExperienceActive) (void);
+
 _NtSuspendProcess NtSuspendProcess;
 _NtResumeProcess NtResumeProcess;
 _HungWindowFromGhostWindow HungWindowFromGhostWindow;
@@ -66,6 +71,7 @@ typedef struct _CONFIG
 	u32 CursorIdleTimeoutMs;   // Hide the cursor after this many ms without a real move.
 	u32 CursorMoveThreshold;   // Min pixel delta for a move to count (filters app-switch jitter).
 	u32 HideCursorOnAppSwitch; // 1 = re-hide immediately on foreground change.
+	u32 HideCursorOnlyInXboxMode; // 1 = only hide while the Xbox full-screen experience is active.
 } CONFIG;
 
 // Function declarations.
@@ -92,3 +98,5 @@ LRESULT CALLBACK LowLevelMouseProc(_In_ int Code, _In_ WPARAM WParam, _In_ LPARA
 void HideCursorNow(void);
 void ShowCursorNow(void);
 BOOL EnsureBlankCursor(void);
+BOOL IsXboxModeActive(void);
+BOOL IsCursorHidingAllowed(void);

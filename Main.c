@@ -56,6 +56,15 @@ u32 gLastRealMoveTick = 0;
 POINT gLastMousePos = { 0 };
 BOOL gHaveLastMousePos = FALSE;
 
+// Xbox full-screen experience (FSE / "Xbox Mode") detection state. Resolved lazily
+// and cached, because the API set only exists on Windows builds that ship FSE.
+HMODULE gGamingExperienceDll = NULL;
+_IsGamingFullScreenExperienceActive IsGamingFullScreenExperienceActiveProc = NULL;
+BOOL gGamingExperienceResolved = FALSE;
+BOOL gLastXboxModeActive = FALSE;
+u32 gLastXboxModeCheckTick = 0;
+BOOL gHaveXboxModeCache = FALSE;
+
 // The complete set of system cursors we override when hiding, so the pointer stays
 // invisible over any control. SetSystemCursor(SPI_SETCURSORS) restores them.
 static const DWORD gOcrIds[] = {
@@ -246,8 +255,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 		else
 		{
-				DbgPrint(L"Idle-cursor enabled. TimeoutMs=%d MoveThreshold=%d OnAppSwitch=%d.",
-					gConfig.CursorIdleTimeoutMs, gConfig.CursorMoveThreshold, gConfig.HideCursorOnAppSwitch);
+				DbgPrint(L"Idle-cursor enabled. TimeoutMs=%d MoveThreshold=%d OnAppSwitch=%d OnlyInXboxMode=%d.",
+					gConfig.CursorIdleTimeoutMs, gConfig.CursorMoveThreshold, gConfig.HideCursorOnAppSwitch,
+					gConfig.HideCursorOnlyInXboxMode);
 
 				gLastRealMoveTick = GetTickCount();
 				SetTimer(HWnd, IDT_CURSOR_IDLE_TIMER, 250, NULL);
@@ -337,6 +347,13 @@ Exit:
 	{
 		DestroyCursor(gBlankCursor);
 		gBlankCursor = NULL;
+	}
+
+	if (gGamingExperienceDll != NULL)
+	{
+		FreeLibrary(gGamingExperienceDll);
+		gGamingExperienceDll = NULL;
+		IsGamingFullScreenExperienceActiveProc = NULL;
 	}
 
 	if (gForegroundHook != NULL)
@@ -508,11 +525,71 @@ BOOL EnsureBlankCursor(void)
 	return(TRUE);
 }
 
+// Returns TRUE while the Windows 11 Xbox full-screen experience ("Xbox Mode" / FSE)
+// is the active experience. This is the official runtime check documented by the
+// Microsoft GDK for gaming handhelds; it is mode-based, so it is equally true when
+// the FSE home app is the Xbox app or a third-party home shell (OmniConsole, Playnite,
+// Steam Big Picture, ...). The API set only exists on builds that ship FSE, so it is
+// resolved lazily and its absence simply means "not in Xbox Mode".
+// The result is cached briefly because this is called from a 250 ms timer.
+BOOL IsXboxModeActive(void)
+{
+	if (!gGamingExperienceResolved)
+	{
+		gGamingExperienceResolved = TRUE;
+		gGamingExperienceDll = LoadLibraryExW(L"api-ms-win-gaming-experience-l1-1-0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		if (gGamingExperienceDll != NULL)
+		{
+			IsGamingFullScreenExperienceActiveProc = (_IsGamingFullScreenExperienceActive)((void*)GetProcAddress(
+				gGamingExperienceDll, "IsGamingFullScreenExperienceActive"));
+		}
+
+		if (IsGamingFullScreenExperienceActiveProc == NULL)
+		{
+			DbgPrint(L"Xbox Mode (FSE) detection unavailable on this Windows build.");
+		}
+	}
+
+	if (IsGamingFullScreenExperienceActiveProc == NULL)
+	{
+		return(FALSE);
+	}
+
+	u32 Now = GetTickCount();
+	if (gHaveXboxModeCache && (Now - gLastXboxModeCheckTick) < 500)
+	{
+		return(gLastXboxModeActive);
+	}
+
+	BOOL IsActive = IsGamingFullScreenExperienceActiveProc();
+	if (!gHaveXboxModeCache || IsActive != gLastXboxModeActive)
+	{
+		DbgPrint(L"Xbox Mode (FSE) is %s.", IsActive ? L"active" : L"inactive");
+	}
+
+	gLastXboxModeActive = IsActive;
+	gLastXboxModeCheckTick = Now;
+	gHaveXboxModeCache = TRUE;
+	return(IsActive);
+}
+
+// Central gate for the idle-cursor feature: enabled at all, and (by default) only
+// while Xbox Mode is active so the pointer behaves normally on the desktop.
+BOOL IsCursorHidingAllowed(void)
+{
+	if (!gConfig.HideIdleCursor)
+	{
+		return(FALSE);
+	}
+
+	return(!gConfig.HideCursorOnlyInXboxMode || IsXboxModeActive());
+}
+
 // Replace every system cursor with the transparent one. SetSystemCursor takes
 // ownership of (and destroys) the handle it is given, so each call gets its own copy.
 void HideCursorNow(void)
 {
-	if (gIsCursorHidden || !gConfig.HideIdleCursor)
+	if (gIsCursorHidden || !IsCursorHidingAllowed())
 	{
 		return;
 	}
@@ -545,7 +622,7 @@ void ShowCursorNow(void)
 	SystemParametersInfoW(SPI_SETCURSORS, 0, NULL, SPIF_SENDCHANGE);
 	gIsCursorHidden = FALSE;
 	gShowCursorPending = FALSE;
-	DbgPrint(L"Cursor shown (real movement).");
+	DbgPrint(L"Cursor shown.");
 }
 
 
@@ -1216,8 +1293,15 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.HideCursorOnAppSwitch
 		},
+		{
+			.Name = L"HideCursorOnlyInXboxMode",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 1 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.HideCursorOnlyInXboxMode
+		},
 	};
-
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
 	if (Result != ERROR_SUCCESS)
 	{
@@ -1393,7 +1477,13 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		{
 			if (WParam == IDT_CURSOR_IDLE_TIMER && gConfig.HideIdleCursor)
 			{
-				if (!gIsCursorHidden && (GetTickCount() - gLastRealMoveTick) >= gConfig.CursorIdleTimeoutMs)
+				if (!IsCursorHidingAllowed())
+				{
+					// We left Xbox Mode (or the feature was gated off): give the
+					// pointer back immediately instead of waiting for a mouse move.
+					ShowCursorNow();
+				}
+				else if (!gIsCursorHidden && (GetTickCount() - gLastRealMoveTick) >= gConfig.CursorIdleTimeoutMs)
 				{
 					HideCursorNow();
 				}
