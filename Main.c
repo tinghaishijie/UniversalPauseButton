@@ -799,7 +799,8 @@ HANDLE CreateWidgetSignalEvent(const wchar_t* Name)
 
 // Registers a private URI scheme (couchswitch:) under HKCU\Software\Classes that
 // points at this executable, so the Game Bar widget can relaunch the app via
-// Launcher.LaunchUriAsync when it isn't running. Registering under HKCU needs no admin.
+// Game Bar (XboxGameBarWidget.LaunchUriAsync) when it isn't running. Registering under
+// HKCU needs no admin.
 void RegisterWidgetLaunchProtocol(void)
 {
 	// The scheme registered under the app's former name is of no use any more.

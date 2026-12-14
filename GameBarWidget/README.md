@@ -107,7 +107,10 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 - **Start button:** when the app isn't running, pressing the button launches it through the
   private `couchswitch:` URI scheme the app registers under
   `HKCU\Software\Classes`. Because the app registers that scheme on startup, the app must
-  have run at least once on the desktop before the widget can relaunch it.
+  have run at least once on the desktop before the widget can relaunch it. The widget asks
+  Game Bar to launch it (`XboxGameBarWidget.LaunchUriAsync`): Windows' own
+  `Launcher.LaunchUriAsync` only serves the app whose window is in front, which a widget
+  hosted by Game Bar is not, so it is only a second try.
 - **How state is shared:** a non-elevated desktop process cannot create a `Global\`
   shared-memory section (that needs `SeCreateGlobalPrivilege`), so instead the app writes
   the state to `state.dat` inside this widget package's own `LocalState` folder

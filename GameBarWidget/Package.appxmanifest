@@ -9,7 +9,7 @@
   <Identity
     Name="49ea3fb1-1591-434f-99ae-afec90b1a17c"
     Publisher="CN=UniversalPauseButton"
-    Version="1.4.1.0" />
+    Version="1.4.2.0" />
 
   <mp:PhoneIdentity PhoneProductId="49ea3fb1-1591-434f-99ae-afec90b1a17c" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 

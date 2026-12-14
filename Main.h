@@ -41,7 +41,7 @@
 #define WIDGET_STATE_FILE_NAME L"state.dat"
 
 // Private URI scheme the app registers (pointing at its own exe) so the Game Bar widget
-// can start the app via Launcher.LaunchUriAsync when it isn't already running. Must match
+// can start the app (XboxGameBarWidget.LaunchUriAsync) when it isn't already running. Must match
 // the scheme used in the widget (MainWidget.xaml.cs).
 #define WIDGET_LAUNCH_PROTOCOL L"couchswitch"
 

@@ -746,26 +746,50 @@ namespace CouchSwitch.Widget
         /// Starts CouchSwitch.exe through its registered "couchswitch:"
         /// URI scheme. The desktop app registers this scheme (pointing at its own exe) each
         /// time it runs, so it must have run at least once for this to succeed.
+        ///
+        /// The launch goes through Game Bar (XboxGameBarWidget.LaunchUriAsync). Windows'
+        /// own Launcher only serves the app whose window is in front, and a widget's
+        /// window is hosted by Game Bar, so that call can be turned down here even though
+        /// the scheme is registered. It is kept as a second try.
         /// </summary>
         private async System.Threading.Tasks.Task LaunchAppAsync()
         {
-            string failed = T("Couldn't start CouchSwitch. Run it once on the desktop first.",
-                              "无法启动 CouchSwitch，请先在桌面上运行一次。");
             StatusText.Text = T("Starting CouchSwitch…", "正在启动 CouchSwitch…");
-            try
+            var uri = new Uri(LaunchUri);
+
+            bool launched = false;
+            if (_widget != null)
             {
-                bool launched = await Launcher.LaunchUriAsync(new Uri(LaunchUri));
-                if (!launched)
+                try
                 {
-                    ShowError(failed);
+                    launched = await _widget.LaunchUriAsync(uri);
+                    LogFocus("launch via Game Bar: " + launched);
                 }
-                // If it launched, the app writes the state file and the timer will flip the
-                // first row to Pause on the next tick.
+                catch (Exception ex)
+                {
+                    LogFocus("launch via Game Bar failed: 0x" + ex.HResult.ToString("X8"));
+                }
             }
-            catch (Exception)
+            if (!launched)
             {
-                ShowError(failed);
+                try
+                {
+                    launched = await Launcher.LaunchUriAsync(uri);
+                    LogFocus("launch via Windows: " + launched);
+                }
+                catch (Exception ex)
+                {
+                    LogFocus("launch via Windows failed: 0x" + ex.HResult.ToString("X8"));
+                }
             }
+
+            if (!launched)
+            {
+                ShowError(T("Couldn't start CouchSwitch. Start it from the desktop.",
+                            "无法启动 CouchSwitch，请在桌面上启动它。"));
+            }
+            // If it launched, the app writes the state file and the timer will flip the
+            // first row to Pause on the next tick.
         }
     }
 }
