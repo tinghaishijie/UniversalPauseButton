@@ -31,6 +31,12 @@ BOOL XboxModeAvailable(void);
 BOOL XboxModeQuery(void);
 BOOL XboxModeSet(BOOL Enter, DWORD WaitMs);
 
+// The prompt "restart to improve performance?" that Windows shows before it enters Xbox
+// Mode from the desktop. Skipped means that Windows goes straight in, without a restart.
+// The second one returns a Win32 error code.
+BOOL XboxModeRestartPromptSkipped(void);
+DWORD XboxModeSkipRestartPrompt(BOOL Skip);
+
 // Whether the TV should follow the PC right now: TV configured, and either the
 // "only in Xbox Mode with the TV as the only display" restriction is off or it holds.
 BOOL TvAutomationAllowed(const TV_CONFIG* Tv);

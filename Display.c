@@ -109,6 +109,93 @@ BOOL XboxModeSet(BOOL Enter, DWORD WaitMs)
 	return(FALSE);
 }
 
+// ---- Xbox Mode's restart prompt ---------------------------------------------
+//
+// With "Enter Xbox mode on startup" switched on in Windows Settings, Windows asks every
+// time Xbox Mode is entered from the desktop whether to restart first, "to improve
+// performance". The shell keeps the answers to its Xbox Mode prompts in
+// HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults,
+// one DWORD per prompt: with a value other than 0 there, the prompt is not shown and the
+// value is taken as the answer. For the prompt named below, 1 restarts the PC and 2 goes
+// straight into Xbox Mode. This is not documented; it is what the shell (twinui.pcshell.dll,
+// Windows 11 build 26300) reads, and where it stores the answer to its prompt on leaving.
+//
+// COUCHSWITCH_XBOX_DIALOG_KEY names another registry key under HKEY_CURRENT_USER to use
+// instead, so the tests do not touch the real one. In the fake mode below without that
+// variable nothing is read or written at all.
+
+#define XBOX_DIALOG_RESULTS_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\GamingConfiguration\\SystemDialogResults"
+#define XBOX_ENTER_PROMPT L"EnterGamingPostureConfirmation"
+#define XBOX_ENTER_WITHOUT_RESTART 2
+
+// Returns FALSE when the key must be left alone (fake mode).
+static BOOL XboxDialogKeyPath(wchar_t* Path, DWORD PathCount)
+{
+	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_XBOX_DIALOG_KEY", Path, PathCount);
+	if (Length > 0 && Length < PathCount)
+	{
+		return(TRUE);
+	}
+	if (FakeMode() >= 0)
+	{
+		return(FALSE);
+	}
+	wcscpy_s(Path, PathCount, XBOX_DIALOG_RESULTS_KEY);
+	return(TRUE);
+}
+
+BOOL XboxModeRestartPromptSkipped(void)
+{
+	wchar_t Path[MAX_PATH];
+	DWORD Answer = 0;
+	DWORD Size = sizeof(Answer);
+	if (!XboxDialogKeyPath(Path, _countof(Path)))
+	{
+		return(FALSE);
+	}
+	return(RegGetValueW(HKEY_CURRENT_USER, Path, XBOX_ENTER_PROMPT, RRF_RT_REG_DWORD, NULL, &Answer, &Size) == ERROR_SUCCESS &&
+		Answer == XBOX_ENTER_WITHOUT_RESTART);
+}
+
+DWORD XboxModeSkipRestartPrompt(BOOL Skip)
+{
+	wchar_t Path[MAX_PATH];
+	if (!XboxDialogKeyPath(Path, _countof(Path)))
+	{
+		return(ERROR_SUCCESS);
+	}
+	if (XboxModeRestartPromptSkipped() == Skip)
+	{
+		// Also when it is to be shown again and holds another answer: that one is not ours.
+		return(ERROR_SUCCESS);
+	}
+
+	HKEY Key = NULL;
+	LONG Result = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((DWORD)Result);
+	}
+	if (Skip)
+	{
+		DWORD Answer = XBOX_ENTER_WITHOUT_RESTART;
+		Result = RegSetValueExW(Key, XBOX_ENTER_PROMPT, 0, REG_DWORD, (const BYTE*)&Answer, sizeof(Answer));
+	}
+	else
+	{
+		Result = RegDeleteValueW(Key, XBOX_ENTER_PROMPT);
+		if (Result == ERROR_FILE_NOT_FOUND)
+		{
+			Result = ERROR_SUCCESS;
+		}
+	}
+	RegCloseKey(Key);
+	TvLog(Result == ERROR_SUCCESS ?
+		(Skip ? L"Xbox Mode will be entered without the prompt to restart first." : L"Windows asks again whether to restart before entering Xbox Mode.") :
+		L"Could not change Xbox Mode's restart prompt (error %lu).", Result);
+	return((DWORD)Result);
+}
+
 // ---- connected and active displays -----------------------------------------
 
 static LONG QueryPaths(UINT32 Flags, DISPLAYCONFIG_PATH_INFO** PathsOut, UINT32* PathCountOut)

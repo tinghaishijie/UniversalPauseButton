@@ -88,6 +88,9 @@ $env:COUCHSWITCH_ENV_KEY = $envPath
 [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
 # Bluetooth controller wake changes Windows itself, with administrator rights. This file
 # stands in for all of that, so the test neither asks for those rights nor touches Windows.
+# The restart prompt setting stores an answer where Windows keeps them. Use a throwaway key.
+$dialogPath = 'Software\CouchSwitchTest\SystemDialogResults'
+$env:COUCHSWITCH_XBOX_DIALOG_KEY = $dialogPath
 $btWake = Join-Path ([IO.Path]::GetTempPath()) ("UPBSettingsTest-btwake-" + [Guid]::NewGuid().ToString('N') + '.txt')
 $env:COUCHSWITCH_FAKE_BT_WAKE = $btWake
 $configKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($configPath)
@@ -178,6 +181,13 @@ function Read-Mapping {
     $key.Dispose()
     return $value
 }
+function Read-RestartAnswer {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($dialogPath)
+    if (-not $key) { return $null }
+    $value = $key.GetValue('EnterGamingPostureConfirmation')
+    $key.Dispose()
+    return $value
+}
 function Read-XboxStartup {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($xboxRunPath)
     if (-not $key) { return $null }
@@ -236,7 +246,7 @@ try {
     Apply
     $expected = @{
         Debug=1; TrayIcon=0; PauseOnSleep=0; WidgetPause=0; Autostart=1; SteamSelectKeys=0
-        SteamHideXboxButton=0; BtControllerWake=0
+        SteamHideXboxButton=0; BtControllerWake=0; XboxModeSkipRestartPrompt=0
         PauseKey=0x79; PauseKeyModifiers=11; ProcessNameToPause='CouchSwitch.exe'
     }
     $saved = Read-Config
@@ -256,7 +266,7 @@ try {
         $widgetOpen = $true
     } catch [Threading.WaitHandleCannotBeOpenedException] {}
     Assert (-not $widgetOpen) 'Widget event still exists after disabling it'
-    Write-Output 'PASS: all 11 settings, live hotkey, widget disable, startup registration'
+    Write-Output 'PASS: all 12 settings, live hotkey, widget disable, startup registration'
 
     $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
     [void][SettingsTestWindow]::PostMessage($main, 786, [IntPtr]2, [IntPtr]::Zero)
@@ -296,6 +306,22 @@ try {
     Assert ((Read-Mapping) -eq 'foreign,Test Pad,a:b0,') 'Turning the setting off touched the mappings of another program'
     [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
     Write-Output 'PASS: Xbox button mapping written, removed, and mappings of another program left alone'
+
+    Assert ([SettingsTestWindow]::Send((Control 233), 240, 0, 0) -eq 0) 'Restart prompt setting should start off'
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($dialogPath)
+    $key.SetValue('EnterGamingPostureConfirmation', 1, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $key.Dispose()
+    Apply
+    Assert ((Read-RestartAnswer) -eq 1) 'Leaving the setting off removed an answer that is not ours'
+    Set-Check 233 $true
+    Apply
+    Assert ((Read-RestartAnswer) -eq 2) 'The answer "enter without restarting" was not stored'
+    Assert ((Read-Config).XboxModeSkipRestartPrompt -eq 1) 'Restart prompt setting was not saved'
+    Set-Check 233 $false
+    Apply
+    Assert ($null -eq (Read-RestartAnswer)) 'The stored answer was not removed'
+    Assert ((Read-Config).XboxModeSkipRestartPrompt -eq 0) 'Restart prompt setting stayed on'
+    Write-Output 'PASS: restart prompt answer stored, removed, and another answer left alone'
 
     Assert ([SettingsTestWindow]::Send((Control 231), 240, 0, 0) -eq 0) 'Bluetooth controller wake should start off'
     Assert ([SettingsTestWindow]::Text((Control 232)) -eq '') 'Bluetooth status should be empty while the setting is off'
@@ -344,10 +370,15 @@ try {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($xboxRunPath)
     $key.SetValue('CouchSwitch', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
     $key.Dispose()
+    # An answer that Windows already holds shows the restart prompt setting as on.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($dialogPath)
+    $key.SetValue('EnterGamingPostureConfirmation', 2, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $key.Dispose()
 
     Close-App
     $app = Start-Process $Executable -ArgumentList '--settings' -PassThru
     $dialog = Wait-Window 'CouchSwitch Settings'
+    Assert ([SettingsTestWindow]::Send((Control 233), 240, 0, 0) -eq 1) 'An answer stored in Windows did not show the restart prompt setting as on'
     Assert ((Read-XboxStartup) -eq 0) 'Starting the app undid a switch-off made in the Xbox Mode startup list'
     Set-Check 211 $false
     Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 0) 'Auto-pause did not survive restart'
@@ -421,6 +452,7 @@ finally {
     [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
     Remove-Item Env:COUCHSWITCH_ENV_KEY -ErrorAction SilentlyContinue
     Remove-Item Env:COUCHSWITCH_FAKE_BT_WAKE -ErrorAction SilentlyContinue
+    Remove-Item Env:COUCHSWITCH_XBOX_DIALOG_KEY -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $btWake -ErrorAction SilentlyContinue
     if ($app -and -not $app.HasExited) {
         try { Close-App } catch {

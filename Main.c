@@ -232,6 +232,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			TvLog(L"Could not hide the Xbox button from Steam (error %lu).", HideResult);
 		}
 	}
+	if (gConfig.XboxModeSkipRestartPrompt && !XboxModeRestartPromptSkipped())
+	{
+		// The setting is on but Windows has lost the saved answer: put it back. A failure is logged there.
+		XboxModeSkipRestartPrompt(TRUE);
+	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
 	if (gConfig.BtControllerWake)
 	{
@@ -1212,6 +1217,14 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.BtControllerWake
 		},
+		{
+			.Name = L"XboxModeSkipRestartPrompt",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 0 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.XboxModeSkipRestartPrompt
+		},
 	};
 	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
@@ -1329,6 +1342,11 @@ u32 LoadRegistrySettings(void)
 	{
 		gConfig.SteamHideXboxButton = 1;
 	}
+	// The same goes for this one, which acts through an answer that Windows keeps (see Display.c).
+	if (XboxModeRestartPromptSkipped())
+	{
+		gConfig.XboxModeSkipRestartPrompt = 1;
+	}
 
 Exit:
 	if (RegKey != NULL)
@@ -1425,6 +1443,7 @@ static const SETTING_FIELD gSettingFields[] = {
 	SETTING_FIELD_ENTRY(SteamSelectKeys, IDC_STEAM_SELECT),
 	SETTING_FIELD_ENTRY(SteamHideXboxButton, IDC_STEAM_XBOX),
 	SETTING_FIELD_ENTRY(BtControllerWake, IDC_BT_WAKE),
+	SETTING_FIELD_ENTRY(XboxModeSkipRestartPrompt, IDC_XBOX_RESTART),
 	SETTING_FIELD_ENTRY(PauseKey, 0),
 	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
 };
@@ -1559,6 +1578,12 @@ BOOL SaveSettings(const CONFIG* Config)
 	{
 		goto Failed;
 	}
+	Operation = L"change Xbox Mode's restart prompt";
+	Result = XboxModeSkipRestartPrompt(Config->XboxModeSkipRestartPrompt);
+	if (Result != ERROR_SUCCESS)
+	{
+		goto Failed;
+	}
 	if (Config->BtControllerWake || gConfig.BtControllerWake)
 	{
 		// Last, because it cannot be taken back without asking for administrator rights
@@ -1639,6 +1664,7 @@ Failed:
 		u32 RestoreResult = WriteRegistrySettings(&gConfig);
 		u32 AutostartResult = UpdateAutostartRegistration(&gConfig);
 		SteamKeysHideXboxButton(gConfig.SteamHideXboxButton);
+		XboxModeSkipRestartPrompt(gConfig.XboxModeSkipRestartPrompt);
 		if (RestoreResult != ERROR_SUCCESS || AutostartResult != ERROR_SUCCESS)
 		{
 			MsgBox(L"Could not fully restore saved settings (registry: 0x%08lx, startup: 0x%08lx). Please save again before restarting.",
