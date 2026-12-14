@@ -2,13 +2,25 @@
 
 #pragma warning(disable:4820) // padding in structures
 
-#define VERSION L"1.2.0"
-#define APPNAME L"UniversalPauseButton"
+#define VERSION L"2.0.0"
+#define APPNAME L"CouchSwitch"
+
+// What the app was called before it grew beyond pausing. Used once, to bring the old
+// settings over and to clean up what the old name left behind.
+#define LEGACY_APPNAME L"UniversalPauseButton"
+#define LEGACY_LAUNCH_PROTOCOL L"universalpausebutton"
+
+#include "Tv.h"
+#include "Display.h"
 
 // Name of the named event that the Xbox Game Bar widget sets to toggle the pause
 // state. It lives in the Global namespace so the widget's UWP AppContainer and this
 // desktop process can share it within the interactive session.
-#define PAUSE_SIGNAL_EVENT_NAME L"Global\\UniversalPauseButtonToggle"
+#define PAUSE_SIGNAL_EVENT_NAME L"Global\\CouchSwitchPause"
+
+// Second named event, same idea: the Game Bar widget sets it to switch the picture
+// between the desk monitor and the TV. Must match SwitchEventName in MainWidget.xaml.cs.
+#define SWITCH_SIGNAL_EVENT_NAME L"Global\\CouchSwitchDisplay"
 
 // The app publishes its current pause state (and paused process name) to a small file
 // inside the Game Bar widget's own AppData LocalState folder, which the sandboxed UWP
@@ -25,7 +37,7 @@
 // Private URI scheme the app registers (pointing at its own exe) so the Game Bar widget
 // can start the app via Launcher.LaunchUriAsync when it isn't already running. Must match
 // the scheme used in the widget (MainWidget.xaml.cs).
-#define WIDGET_LAUNCH_PROTOCOL L"universalpausebutton"
+#define WIDGET_LAUNCH_PROTOCOL L"couchswitch"
 
 // The Lord's data types.
 typedef unsigned char u8;
@@ -44,10 +56,6 @@ typedef LONG(NTAPI* _NtSuspendProcess) (IN HANDLE ProcessHandle);
 typedef LONG(NTAPI* _NtResumeProcess) (IN HANDLE ProcessHandle);
 typedef HWND(NTAPI* _HungWindowFromGhostWindow) (IN HWND GhostWindowHandle);
 
-// api-ms-win-gaming-experience-l1-1-0.dll (Windows 11 gaming handheld / Xbox Mode).
-// Returns TRUE while the Xbox full-screen experience (FSE) is the active experience.
-// Resolved dynamically so the app still runs on Windows builds without the API set.
-typedef BOOL(WINAPI* _IsGamingFullScreenExperienceActive) (void);
 
 _NtSuspendProcess NtSuspendProcess;
 _NtResumeProcess NtResumeProcess;
@@ -64,14 +72,9 @@ typedef struct _CONFIG
 	u32 PauseOnSleep;
 	u32 WidgetPause;
 	u32 Autostart;
-	// Idle cursor hiding (Xbox FSE handheld): hide the pointer when idle and show it
-	// again only on real pointer movement (physical mouse OR gamepad-driven), while
-	// suppressing the pointer that Windows reveals when you switch foreground apps.
-	u32 HideIdleCursor;        // Master switch (0 = feature off, preserves old behavior).
-	u32 CursorIdleTimeoutMs;   // Hide the cursor after this many ms without a real move.
-	u32 CursorMoveThreshold;   // Min pixel delta for a move to count (filters app-switch jitter).
-	u32 HideCursorOnAppSwitch; // 1 = re-hide immediately on foreground change.
-	u32 HideCursorOnlyInXboxMode; // 1 = only hide while the Xbox full-screen experience is active.
+	u32 SteamSelectKeys;   // The controller's View ("Select") button opens Steam's Big Picture menus. See SteamKeys.h.
+	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
+	TV_CONFIG Tv;
 } CONFIG;
 
 // Function declarations.
@@ -88,15 +91,23 @@ void HandleSystemSuspend(void);
 void HandleSystemResume(void);
 HANDLE CreatePauseSignalEvent(void);
 void RegisterWidgetLaunchProtocol(void);
-void UpdateAutostartRegistration(void);
+u32 UpdateAutostartRegistration(const CONFIG* Config);
 void UpdateWidgetState(void);
 void RepublishWidgetStateIfMissing(void);
 void DeleteWidgetStateFile(void);
 void GetProcessNameById(u32 ProcessId, wchar_t* Buffer, size_t BufferCount);
 void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window, LONG IdObject, LONG IdChild, DWORD IdEventThread, DWORD EventTime);
-LRESULT CALLBACK LowLevelMouseProc(_In_ int Code, _In_ WPARAM WParam, _In_ LPARAM LParam);
-void HideCursorNow(void);
-void ShowCursorNow(void);
-BOOL EnsureBlankCursor(void);
-BOOL IsXboxModeActive(void);
-BOOL IsCursorHidingAllowed(void);
+void OpenSettings(void);
+INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam);
+BOOL SetTrayIconEnabled(BOOL Enabled);
+
+// TV integration glue (Main.c). The TV itself lives in Tv.c, the screens in Display.c.
+HANDLE CreateWidgetSignalEvent(const wchar_t* Name);
+BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode);
+void StartTvJob(int Kind);
+void TvHandleSuspend(void);
+void TvHandleResume(BOOL ByUser);
+void TvHandleShutdown(void);
+void OpenTvSettings(HWND Owner);
+INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam);
+BOOL SaveSettings(const CONFIG* Config);

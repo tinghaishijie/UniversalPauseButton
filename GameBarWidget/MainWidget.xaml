@@ -1,35 +1,107 @@
 <Page
-    x:Class="UniversalPauseButton.Widget.MainWidget"
+    x:Class="CouchSwitch.Widget.MainWidget"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    Background="Transparent">
 
-    <Grid Padding="16" RowSpacing="12" XYFocusKeyboardNavigation="Enabled">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <!-- Styled after Game Bar's own widgets: Game Bar's theme and background opacity,
+         full-width rows with an icon and a label, 4px corners, 14px text, and a quiet
+         one-line status underneath. Colours come from theme dictionaries so the widget
+         follows Game Bar when it switches between dark and light. -->
+    <Page.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="RowFill" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="RowStroke" Color="#12FFFFFF" />
+                    <SolidColorBrush x:Key="SecondaryText" Color="#C8FFFFFF" />
+                    <!-- Lightweight styling: the stock Button template reads these. -->
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0CFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#1CFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#12FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C8FFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5CFFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="RowFill" Color="#B3FFFFFF" />
+                    <SolidColorBrush x:Key="RowStroke" Color="#14000000" />
+                    <SolidColorBrush x:Key="SecondaryText" Color="#9E000000" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#80F9F9F9" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#4DF9F9F9" />
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#4DF9F9F9" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#1C000000" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#14000000" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#0F000000" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#E4000000" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#9E000000" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5C000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
 
-        <Button x:Name="PauseButton"
-                Grid.Row="0"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Stretch"
-                FontSize="20"
-                IsTabStop="True"
-                UseSystemFocusVisuals="True"
-                Click="PauseButton_Click">
-            <StackPanel Orientation="Horizontal" Spacing="10">
-                <FontIcon x:Name="ButtonIcon" FontFamily="Segoe MDL2 Assets" Glyph="&#xE769;" />
-                <TextBlock x:Name="ButtonText" Text="Pause" VerticalAlignment="Center" />
-            </StackPanel>
-        </Button>
+            <Style x:Key="RowButton" TargetType="Button">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Height" Value="44" />
+                <Setter Property="Padding" Value="14,0,14,0" />
+                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{ThemeResource RowFill}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource RowStroke}" />
+                <Setter Property="IsTabStop" Value="True" />
+                <Setter Property="UseSystemFocusVisuals" Value="True" />
+            </Style>
 
-        <TextBlock x:Name="StatusText"
-                   Grid.Row="1"
-                   HorizontalAlignment="Center"
-                   TextWrapping="Wrap"
-                   TextAlignment="Center"
-                   Opacity="0.8"
-                   Text="Ready." />
+            <Style x:Key="RowIcon" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="Width" Value="20" />
+            </Style>
+        </ResourceDictionary>
+    </Page.Resources>
+
+    <Grid>
+        <!-- Its own layer, so Game Bar's opacity setting fades the background only and
+             the buttons stay fully readable. -->
+        <Border x:Name="BackgroundLayer" />
+
+        <Grid Padding="12,12,12,10" RowSpacing="8" XYFocusKeyboardNavigation="Enabled">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Button x:Name="PauseButton" Grid.Row="0" Style="{StaticResource RowButton}" Click="PauseButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <FontIcon x:Name="ButtonIcon" Style="{StaticResource RowIcon}" Glyph="&#xE769;" />
+                    <TextBlock x:Name="ButtonText" Text="Pause" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <!-- Moves the picture between the desk monitor and the TV. Going to the TV also
+                 enters Xbox Mode and turns the TV on; going back leaves it and turns the TV off. -->
+            <Button x:Name="SwitchButton" Grid.Row="1" Style="{StaticResource RowButton}" Click="SwitchButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <FontIcon x:Name="SwitchIcon" Style="{StaticResource RowIcon}" Glyph="&#xE7F4;" />
+                    <TextBlock x:Name="SwitchText" Text="Switch to TV" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <TextBlock x:Name="StatusText"
+                       Grid.Row="2"
+                       Margin="2,2,2,0"
+                       FontSize="12"
+                       Foreground="{ThemeResource SecondaryText}"
+                       TextWrapping="Wrap"
+                       MaxLines="2"
+                       TextTrimming="CharacterEllipsis"
+                       Text="" />
+        </Grid>
     </Grid>
 </Page>

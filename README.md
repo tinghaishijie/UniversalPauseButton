@@ -1,26 +1,41 @@
-# Universal Pause Button
+# CouchSwitch
 
-<img src="https://github.com/ryanries/UniversalPauseButton/blob/master/NiceLogo.png" width="128" height="128" alt="Universal Pause Button">
+<img src="CouchSwitch.png" width="128" height="128" alt="CouchSwitch">
 
-<img alt="GitHub all releases" src="https://img.shields.io/github/downloads/ryanries/UniversalPauseButton/total">
+A small Windows tray app for a PC that is both a desk machine and a console on the TV.
 
-Pause **any** game or app — even during those "un-pausable" cutscenes — by pressing **Ctrl+Shift+P**. Press again to resume.
+- **Switch screens** in one step: desk monitor ↔ TV, entering or leaving Xbox Mode and turning the TV on or off along with it.
+- **The TV follows the PC**: off when the PC sleeps, on and set to the right input when it wakes or starts.
+- **Pause any game**, even during "un-pausable" cutscenes, with **Ctrl+Shift+P**, and automatically while the PC sleeps.
+- **Stream games** on the TV output while the TV itself stays off.
+- **Steam's menus on the Select button**, so the Xbox button can stay with Game Bar.
+- A **Game Bar widget** to pause and to switch screens with a controller.
 
-A tiny Windows tray app: it suspends the foreground window's process (or a named process) using `NtSuspendProcess`, and resumes it later. Originally written in 2015 and rewritten in 2023.
+CouchSwitch grew out of [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton) by Ryan Ries. Its pause feature, which suspends the foreground window's process (or a named process) with `NtSuspendProcess` and resumes it later, is still at the core.
 
 ## Usage
 
-1. Run `UniversalPauseButton.exe`. It lives in the system tray (pause-button icon).
+1. Run `CouchSwitch.exe`. It lives in the system tray (couch icon).
 2. Focus your game and press **Ctrl+Shift+P** to freeze it; press again to un-freeze.
-3. Click the tray icon to quit.
+3. Left-click the tray icon to open **Settings**. Right-click for **Settings / Exit**.
 
-Other ways to toggle pause: a custom hotkey, automatically on sleep/wake, or via the Xbox Game Bar widget.
+Other ways to toggle pause: a custom hotkey, automatically on sleep/wake, or via the Xbox Game Bar widget. The app can also switch the picture between your monitor and a TV — see [TV and display switching](#tv-and-display-switching).
 
 > ⚠️ Best for **single-player** games. Pausing a multiplayer game will get you kicked. Since suspending a process is something only debuggers normally do, results vary by app — test before relying on it.
 
-## Registry settings
+## Settings
 
-All values live under `HKCU\Software\UniversalPauseButton`. Out-of-range values fall back to the default.
+The Settings window edits **all 9 options** listed below, including automatic pause on sleep/wake, Windows startup, the shortcut (key plus Ctrl/Shift/Alt/Win), target process, Game Bar integration, tray icon, and debug console. **Apply** saves immediately; **Save & close** also closes the window; **Cancel** discards edits made since the last save. No restart is required. An unavailable hotkey is reported without applying the changes.
+
+Run `CouchSwitch.exe --settings` to open Settings directly. Running the executable again while it is already running also opens its existing Settings window, even with the tray icon disabled. Normal startup remains in the background.
+
+Windows startup uses the current user's Run key (no administrator rights needed). In Xbox Mode / FSE, Windows may defer classic startup apps until you enter the desktop; this option does not configure FSE's separate launch-at-sign-in list.
+
+To run the interactive settings smoke test, first exit the app, then run `powershell -NoProfile -File .\tests\Settings.Smoke.ps1`. It exercises saving all options, validation, live hotkey/widget/startup changes, cancel, persistence, and reopening without a tray icon. A temporary isolated test process (built with Windows' .NET Framework compiler) checks simulated sleep/wake and manual pause/resume without suspending your apps or putting the PC to sleep. The test restores the original app settings and startup registration afterward.
+
+### Registry settings
+
+All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back to the default.
 
 | Setting | Type | Default | Range / values | Description |
 | --- | --- | --- | --- | --- |
@@ -30,15 +45,9 @@ All values live under `HKCU\Software\UniversalPauseButton`. Out-of-range values 
 | `PauseKeyModifiers` | DWORD | `0x6` | 0–0xF | Modifier bitmask: ALT=1, CTRL=2, SHIFT=4, WIN=8 (combine as needed). Default = CTRL+SHIFT. |
 | `ProcessNameToPause` | String | `""` | — | Always pause this process by name (e.g. `game.exe`), ignoring the foreground window. First match only. |
 | `PauseOnSleep` | DWORD | `1` | 0–1 | Auto-pause when the PC sleeps and auto-resume on wake. |
-| `WidgetPause` | DWORD | `1` | 0–1 | Create the shared event (`Global\UniversalPauseButtonToggle`) the Game Bar widget uses. |
+| `WidgetPause` | DWORD | `1` | 0–1 | Create the shared event (`Global\CouchSwitchPause`) the Game Bar widget uses. |
 | `Autostart` | DWORD | `0` | 0–1 | Register in the per-user Run key to launch at sign-in. |
-| `HideIdleCursor` | DWORD | `1` | 0–1 | Hide the mouse pointer when idle in Xbox Mode; show it again only on real pointer movement (physical mouse **or** gamepad-driven), and suppress the pointer Windows reveals on app switches. |
-| `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | Hide the pointer after this many ms without a real move. |
-| `CursorMoveThreshold` | DWORD | `0` | 0–200 | Minimum pixel delta before a move counts (raise to ignore stick drift / jitter). |
-| `HideCursorOnAppSwitch` | DWORD | `1` | 0–1 | Re-hide the pointer immediately on foreground/app changes instead of waiting for the idle timeout. |
-| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | Only hide the pointer while the Xbox full-screen experience (Xbox Mode / FSE) is active; on the desktop the pointer behaves normally. Set to 0 to hide everywhere. |
-
-Cursor hiding is gated on the official `IsGamingFullScreenExperienceActive()` API (`api-ms-win-gaming-experience-l1-1-0`), so it follows the actual Xbox Mode state rather than a process name — it also works when the FSE home app is a third-party shell (OmniConsole, Playnite, Steam Big Picture, ...). Leaving Xbox Mode restores the pointer within ~250 ms. On Windows builds without that API, Xbox Mode counts as never active, so keep `HideCursorOnlyInXboxMode` at 1 only if you actually use FSE.
+| `SteamSelectKeys` | DWORD | `0` | 0–1 | The controller's Select button opens Steam's Big Picture menus (see below). |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -48,27 +57,90 @@ Notes: if `ProcessNameToPause` is set, that named process is paused (never `svch
 
 The keyboard hotkey keeps working in the Xbox full-screen experience (FSE) because it's a system-level global hotkey. If you play with a controller, use the **Game Bar widget** in the [`GameBarWidget`](GameBarWidget) folder: it adds a Pause/Resume button to the Xbox Game Bar that you can focus and press A on (Game Bar stays controller-navigable in FSE). It signals the main app through the shared event, so the main app must be running. See [`GameBarWidget/README.md`](GameBarWidget/README.md) to build and sideload it.
 
+
+## TV and display switching
+
+For a PC that is used both at a desk and as a console on the TV. Windows has no API for HDMI-CEC, so the TV is controlled over the network instead; this needs a **Sony BRAVIA** TV with IP control. Everything here is off until you set it up under **Settings → TV and display...** (also in the tray menu).
+
+**Switching screens.** One action moves the picture between the desk monitor and the TV:
+
+| Direction | What happens |
+| --- | --- |
+| To the TV | TV on and set to the PC's HDMI input → Windows shows on the TV only → enter Xbox Mode |
+| To the monitor | Leave Xbox Mode → Windows shows on the monitor only → TV off |
+
+Trigger it from the Game Bar widget's second button (so it works with a controller), from the tray menu, or with `CouchSwitch.exe --switch-display`. Xbox Mode is entered and left with Win+F11, the shortcut Windows provides for it. The display settings Windows remembers for each screen (resolution, refresh rate, HDR) are restored.
+
+**The TV follows the PC.** With the TV configured, it turns off when the PC sleeps, and turns on and selects the PC's input when the PC wakes or starts. By default this only happens in **Xbox Mode with the TV as the only display**, so sleeping the PC at your desk never touches a TV someone else is watching. Whether the TV takes part is decided when the PC goes to sleep and remembered for the wake-up. Automatic pause on sleep is separate and works in both situations. On wake the TV is turned on only once a person is at the PC (keyboard, mouse or power button); a wake by the network or a timer, such as Wake-on-LAN for a stream, leaves it off.
+
+**Setup on the TV:** Settings → Network → Home network → IP control → Authentication: *Normal and Pre-Shared Key*, and set a key; also turn on *Remote start*, or the TV cannot be woken from standby. Then in **TV and display...** use **Find**, enter the key, the HDMI input the PC is on, and **Test connection**. The key is stored encrypted for your Windows account (DPAPI).
+
+**Game streaming (Sunshine / Apollo).** Add a global *Command Preparation* (not elevated): Do `"<path>\CouchSwitch.exe" --stream-start`, Undo `"<path>\CouchSwitch.exe" --stream-end`. When a stream starts, Windows moves to the TV output and enters Xbox Mode while the TV itself stays off (a TV in standby still counts as a connected display), so the stream gets the console setup without anyone in the room. When the stream ends nothing is switched back: the PC stays in that setup with the TV off, and you return to the monitor with Switch display when you want to. The TV is only ever turned off if it is showing this PC, never while someone is watching another input. In Sunshine, leave the capture display unset (or set it to the TV) so it captures whichever screen is active.
+
+**Command line.** Each of these does its one thing and exits; the app does not need to be running.
+
+| Argument | Action |
+| --- | --- |
+| `--switch-display` / `--switch-tv` / `--switch-monitor` | Switch screens (toggle, or a specific direction) |
+| `--tv-on` / `--tv-off` / `--tv-input` | TV power; select the PC's HDMI input |
+| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar) |
+| `--stream-start` / `--stream-end` | Stream hooks, see above |
+| `--display-check` | Dry run: logs which screens are connected and whether Windows would accept each switch |
+| `--tv-import <config.json>` | Take over the settings of the earlier standalone tool, cec-mote-win |
+
+TV actions are logged to `%LOCALAPPDATA%\CouchSwitch\CouchSwitch.log`. The TV settings are registry values starting with `Tv` in the same key as the others (`TvWakeOnlyForUser` and `TvStreamOnTv` switch the two behaviours above, both default to 1); `TvMonitorId` (default `SNY`) is the start of the model ID Windows reports for the TV, used to tell it from the monitor.
+
+To test without a TV, exit the app and run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Tv.Smoke.ps1`. It drives the app against a mock TV and simulated sleep/wake; no screen is switched.
+
+
+## Steam menus on the Select button
+
+In Xbox Mode the Xbox button opens Game Bar, and Steam's Big Picture wants the same button. With **Select button opens Steam menus** turned on in Settings (`SteamSelectKeys`, off by default), the Xbox button stays with Windows and Steam's two menus move to the controller's View ("Select") button:
+
+| In front | Short press | Long press (half a second) |
+| --- | --- | --- |
+| Steam Big Picture's own screens | Steam menu (Ctrl+1) | Quick Access Menu (Ctrl+2) |
+| Anything else, such as a game | left to the game | Steam menu (Ctrl+1) |
+
+Turn off *Guide button focuses Steam* in Steam's controller settings so the Xbox button no longer reaches Steam. This works with XInput controllers. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front or when Steam is not running. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
+
 ---
 
 # 中文使用说明
 
-一键暂停**任意**游戏或程序——即便是那些无法暂停的过场动画。按下 **Ctrl+Shift+P** 暂停，再按一次恢复。
+一个小巧的 Windows 托盘程序，适合既在书桌前用、又接电视当主机用的电脑。
 
-这是一个极小的 Windows 托盘程序：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。最初写于 2015 年，2023 年重写。
+- **一键切换屏幕**：在显示器和电视之间切换，同时进入或退出 Xbox 模式，并开关电视。
+- **电视跟随电脑**：电脑睡眠时关电视，唤醒或开机时开电视并切到对应输入。
+- **暂停任意游戏**：即便是无法暂停的过场动画，按 **Ctrl+Shift+P** 即可；电脑睡眠时也会自动暂停。
+- **游戏串流**：在电视输出上串流，而电视本身保持关闭。
+- **用 Select 键打开 Steam 菜单**：把 Xbox 键留给 Game Bar。
+- **Game Bar 小组件**：用手柄暂停游戏、切换屏幕。
+
+CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton)。它的暂停功能仍是核心：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。
+
 
 ## 使用方法
 
-1. 运行 `UniversalPauseButton.exe`，程序常驻系统托盘（暂停按钮图标）。
+1. 运行 `CouchSwitch.exe`，程序常驻系统托盘（沙发图标）。
 2. 切到游戏窗口，按 **Ctrl+Shift+P** 冻结它；再按一次解冻。
-3. 点击托盘图标可退出。
+3. 左键点击托盘图标打开 **Settings（设置）**；右键菜单可打开设置或退出。
 
-其他触发方式：自定义热键、睡眠/唤醒时自动暂停、或使用 Xbox Game Bar 小组件。
+其他触发方式：自定义热键、睡眠/唤醒时自动暂停、或使用 Xbox Game Bar 小组件。程序还可以把画面在显示器和电视之间切换，见下文“电视与屏幕切换”。
 
 > ⚠️ 仅适合**单人游戏**。暂停多人游戏会被踢出房间。挂起进程通常只有调试器才会做，效果因程序而异，请先测试再依赖。
 
-## 注册表设置
+## 设置页面
 
-所有设置位于 `HKCU\Software\UniversalPauseButton`，超出范围的值会回退到默认值。
+设置窗口覆盖下表中的 **全部 9 项设置**，包括睡眠/唤醒时自动暂停和恢复、开机登录启动、快捷键（按键及 Ctrl/Shift/Alt/Win）、指定进程、Game Bar 集成、托盘图标和调试控制台。点击 **Apply（应用）** 立即保存生效；**Save & close（保存并关闭）** 同时关闭窗口；**Cancel（取消）** 放弃上次保存后的修改。无需重启；热键已被占用时，会提示错误且不应用修改。
+
+运行 `CouchSwitch.exe --settings` 可以直接打开设置。程序已运行时，再次运行 exe 会打开已有实例的设置窗口，即使关闭了托盘图标也可以找回设置。普通启动仍为后台运行。
+
+开机启动使用当前用户的 Run 注册表项，不需要管理员权限。在 Xbox 模式 / FSE 下，Windows 可能等到进入桌面才启动传统程序；此选项不会修改 FSE 自己的登录启动列表。
+
+### 注册表设置
+
+所有设置位于 `HKCU\Software\CouchSwitch`，超出范围的值会回退到默认值。
 
 | 设置项 | 类型 | 默认 | 取值范围 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -78,18 +150,57 @@ The keyboard hotkey keeps working in the Xbox full-screen experience (FSE) becau
 | `PauseKeyModifiers` | DWORD | `0x6` | 0–0xF | 修饰键位掩码：ALT=1、CTRL=2、SHIFT=4、WIN=8（可组合相加）。默认为 CTRL+SHIFT。 |
 | `ProcessNameToPause` | 字符串 | `""` | — | 始终按名字暂停该进程（如 `game.exe`），忽略前台窗口；只匹配第一个。 |
 | `PauseOnSleep` | DWORD | `1` | 0–1 | 睡眠时自动暂停、唤醒时自动恢复。 |
-| `WidgetPause` | DWORD | `1` | 0–1 | 创建 Game Bar 小组件所用的共享事件（`Global\UniversalPauseButtonToggle`）。 |
+| `WidgetPause` | DWORD | `1` | 0–1 | 创建 Game Bar 小组件所用的共享事件（`Global\CouchSwitchPause`）。 |
 | `Autostart` | DWORD | `0` | 0–1 | 写入当前用户的 Run 键，登录时自动启动。 |
-| `HideIdleCursor` | DWORD | `1` | 0–1 | 在 Xbox 模式下空闲时隐藏鼠标指针；仅在真正移动指针时（物理鼠标**或**手柄操控）才重新显示，并抑制切换应用时 Windows 自动弹出的指针。 |
-| `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | 无真实移动超过该毫秒数后隐藏指针。 |
-| `CursorMoveThreshold` | DWORD | `0` | 0–200 | 移动被计为有效前的最小像素位移（调大可忽略摇杆漂移/抖动）。 |
-| `HideCursorOnAppSwitch` | DWORD | `1` | 0–1 | 切换前台/应用时立即隐藏指针，而不必等待空闲超时。 |
-| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | 仅在 Xbox 全屏体验（Xbox 模式 / FSE）激活时隐藏指针；回到桌面时指针恢复正常。设为 0 则任何时候都隐藏。 |
-
-隐藏指针的判定使用官方 API `IsGamingFullScreenExperienceActive()`（`api-ms-win-gaming-experience-l1-1-0`），跟随真实的 Xbox 模式状态而非进程名，因此当 FSE 主页应用是第三方外壳（OmniConsole、Playnite、Steam Big Picture 等）时同样有效。退出 Xbox 模式后约 250 毫秒内自动恢复指针。若 Windows 版本不提供该 API，则视为从未进入 Xbox 模式（此时如需该功能请把本项设为 0）。
+| `SteamSelectKeys` | DWORD | `0` | 0–1 | 用手柄的 Select 键打开 Steam 大屏幕模式的菜单（见下文）。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
 ## Xbox 全屏体验 / Game Bar 小组件
 
 键盘热键在 Xbox 全屏体验（FSE）下仍然有效（它是系统级全局热键）。如果你用手柄游玩，请使用 [`GameBarWidget`](GameBarWidget) 文件夹中的 **Game Bar 小组件**：它在 Xbox Game Bar 中加一个"暂停/恢复"按钮，可用手柄聚焦并按 A 触发（Game Bar 在 FSE 下仍支持手柄导航）。它通过共享事件通知主程序，因此主程序必须处于运行状态。构建与旁加载方法见 [`GameBarWidget/README.md`](GameBarWidget/README.md)。
+
+## 电视与屏幕切换
+
+适合既在书桌前用、又接电视当主机用的电脑。Windows 没有 HDMI-CEC 的接口，所以改为通过网络控制电视，需要带 IP 控制的**索尼 BRAVIA** 电视。这部分功能默认关闭，在 **Settings → TV and display...**（托盘菜单里也有）里配置后才生效。
+
+**切换屏幕。** 一个动作就把画面在显示器和电视之间来回切换：
+
+| 方向 | 做了什么 |
+| --- | --- |
+| 切到电视 | 打开电视并切到电脑所在的 HDMI 输入 → Windows 只在电视上显示 → 进入 Xbox 模式 |
+| 切到显示器 | 退出 Xbox 模式 → Windows 只在显示器上显示 → 关闭电视 |
+
+可以从 Game Bar 小组件的第二个按钮触发（手柄可操作），也可以用托盘菜单，或运行 `CouchSwitch.exe --switch-display`。进出 Xbox 模式用的是 Windows 提供的快捷键 Win+F11。每块屏幕上 Windows 记住的显示设置（分辨率、刷新率、HDR）会被恢复。
+
+**电视跟随电脑。** 配置好电视后，电脑睡眠时关电视，唤醒或开机时开电视并切到电脑的输入。默认只在 **Xbox 模式且电视是唯一显示器**时才这样做，所以在书桌前让电脑睡眠不会影响别人正在看的电视。是否联动在电脑进入睡眠那一刻判断，并记到唤醒时使用。睡眠时自动暂停是独立的功能，两种情况下都生效。唤醒时只有确认有人在电脑前（键盘、鼠标或电源键）才开电视；由网络或定时器唤醒（例如为串流做的网络唤醒）不会开电视。
+
+**电视上的设置：** 设置 → 网络 → 家庭网络 → IP 控制 → 认证选“普通和预共享密钥”并设一个密钥；同时打开“远程启动”，否则电视待机后叫不醒。然后在 **TV and display...** 里点 **Find**，填密钥和电脑所接的 HDMI 口，点 **Test connection**。密钥用 Windows 的 DPAPI 按当前账户加密保存。
+
+**游戏串流（Sunshine / Apollo）。** 添加一条全局“命令准备”（不要勾选提权）：开始时 `"<路径>\CouchSwitch.exe" --stream-start`，结束时 `"<路径>\CouchSwitch.exe" --stream-end`。串流开始时，Windows 会切到电视输出并进入 Xbox 模式，而电视本身保持关闭（待机中的电视仍算已连接的显示设备），这样没人在房间里也能用主机式的画面串流。串流结束后不会切回去：电脑保持在这个状态、电视保持关闭，想回到显示器时再用“切换屏幕”。只有电视正在显示这台电脑时才会被关掉，别人在看其它输入时不会动它。Sunshine 里的捕获显示器请留空（或设为电视），让它捕获当前在用的屏幕。
+
+**命令行。** 下面每个参数都是做完一件事就退出，不要求程序正在运行。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--switch-display` / `--switch-tv` / `--switch-monitor` | 切换屏幕（来回切，或指定方向） |
+| `--tv-on` / `--tv-off` / `--tv-input` | 电视开关机；切到电脑的 HDMI 输入 |
+| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁） |
+| `--stream-start` / `--stream-end` | 串流钩子，见上 |
+| `--display-check` | 只检查不执行：记录连接了哪些屏幕、Windows 是否接受每个方向的切换 |
+| `--tv-import <config.json>` | 接管之前的独立工具 cec-mote-win 的设置 |
+
+电视相关的操作记录在 `%LOCALAPPDATA%\CouchSwitch\CouchSwitch.log`。电视设置是注册表里以 `Tv` 开头的值，和其它设置在同一个键下；`TvMonitorId`（默认 `SNY`）是 Windows 报告的电视型号 ID 的开头，用来区分电视和显示器。
+
+没有电视也能测试：先退出程序，再运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Tv.Smoke.ps1`。它用模拟电视和模拟的睡眠/唤醒来驱动程序，不会真的切换屏幕。
+
+## 用 Select 键打开 Steam 菜单
+
+在 Xbox 模式下，Xbox 键用来打开 Game Bar，而 Steam 大屏幕模式也想用这个键，两者会冲突。在 Settings 里打开 **Select button opens Steam menus**（`SteamSelectKeys`，默认关闭）后，Xbox 键只归 Windows 使用，Steam 的两个菜单改由手柄的 View（Select）键打开：
+
+| 前台是什么 | 短按 | 长按（半秒） |
+| --- | --- | --- |
+| Steam 大屏幕模式自己的界面 | Steam 菜单（Ctrl+1） | 快捷菜单（Ctrl+2） |
+| 其它程序，例如游戏 | 留给游戏 | Steam 菜单（Ctrl+1） |
+
+请在 Steam 的控制器设置里关闭“Guide 键聚焦 Steam”，让 Xbox 键不再传给 Steam。支持 XInput 手柄。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台或 Steam 没有运行时不发送任何按键。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。

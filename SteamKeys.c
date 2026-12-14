@@ -1,0 +1,488 @@
+// SteamKeys.c
+// CouchSwitch - the controller's View ("Select") button opens Steam's menus.
+//
+// In Xbox Mode the Xbox button belongs to Windows: it opens Game Bar. Steam's Big
+// Picture wants the same button for its own two menus, and the two fight. So the Xbox
+// button is left to Windows and Steam's menus move to the View button, using the
+// keyboard shortcuts Big Picture already has:
+//
+//     Ctrl+1  Steam menu (left)        Ctrl+2  Quick Access Menu (right)
+//
+//     Big Picture's own screens in front:   short press -> Ctrl+1, long press -> Ctrl+2
+//     anything else in front (a game):                         long press -> Ctrl+1
+//
+// A short press in a game is left alone, because games use that button themselves.
+// The button is read by polling XInput from a background thread; that works while
+// Steam or a game is in front, which is exactly when it is needed. The press cannot be
+// hidden from the game, so a long press also reaches it.
+
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include <Windows.h>
+#include <Xinput.h>
+#include <TlHelp32.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "SteamKeys.h"
+#include "Tv.h"
+
+#define LONG_PRESS_MS      500    // Held at least this long: a long press.
+#define MIN_PRESS_MS        20    // Shorter than this is contact bounce, not a press.
+#define POLL_MS             10
+#define REPROBE_MS        2000    // How often to look again at an empty controller slot.
+
+typedef DWORD(WINAPI* XINPUT_GET_STATE)(DWORD UserIndex, XINPUT_STATE* State);
+
+typedef enum _FOREGROUND_KIND
+{
+	FOREGROUND_NONE,          // No window in front.
+	FOREGROUND_BIG_PICTURE,   // Steam's Big Picture screens themselves.
+	FOREGROUND_IGNORED,       // Game Bar or this app: never send keys there.
+	FOREGROUND_OTHER          // Anything else, typically a game.
+} FOREGROUND_KIND;
+
+static volatile LONG gEnabled = 0;
+static volatile LONG gStarted = 0;
+static XINPUT_GET_STATE gGetState = NULL;
+
+// ---- test hooks ------------------------------------------------------------
+// COUCHSWITCH_FAKE_PAD names a file holding the pressed buttons as a hex number (the XInput
+// wButtons value); with it set, no real controller is read and keys are only logged.
+// COUCHSWITCH_FAKE_FOREGROUND says what is "in front": bigpicture, game or gamebar.
+
+static BOOL FakePadPath(wchar_t* Path, DWORD PathCount)
+{
+	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_FAKE_PAD", Path, PathCount);
+	return(Length > 0 && Length < PathCount);
+}
+
+static BOOL ReadFakePad(const wchar_t* Path, WORD* Buttons)
+{
+	char Text[16] = { 0 };
+	DWORD Read = 0;
+	HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	*Buttons = 0;
+	if (File == INVALID_HANDLE_VALUE)
+	{
+		return(TRUE);   // No file yet: a connected controller with nothing pressed.
+	}
+	if (ReadFile(File, Text, sizeof(Text) - 1, &Read, NULL))
+	{
+		*Buttons = (WORD)strtoul(Text, NULL, 16);
+	}
+	CloseHandle(File);
+	return(TRUE);
+}
+
+// ---- what is in front? -----------------------------------------------------
+
+static BOOL ProcessBaseName(DWORD ProcessId, wchar_t* Name, size_t NameCount)
+{
+	wchar_t Path[MAX_PATH];
+	DWORD Length = _countof(Path);
+	Name[0] = L'\0';
+	HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ProcessId);
+	if (Process == NULL)
+	{
+		return(FALSE);
+	}
+	BOOL Ok = QueryFullProcessImageNameW(Process, 0, Path, &Length);
+	CloseHandle(Process);
+	if (!Ok)
+	{
+		return(FALSE);
+	}
+	const wchar_t* Slash = wcsrchr(Path, L'\\');
+	wcscpy_s(Name, NameCount, Slash != NULL ? Slash + 1 : Path);
+	return(TRUE);
+}
+
+static BOOL IsGameBarName(const wchar_t* Name)
+{
+	static const wchar_t* Names[] = {
+		L"GameBar.exe", L"GameBarFTServer.exe", L"GameBarElevatedFT_Alias.exe",
+		L"GameBarPresenceWriter.exe", L"XboxGameBarWidgets.exe"
+	};
+	for (size_t i = 0; i < _countof(Names); i++)
+	{
+		if (_wcsicmp(Name, Names[i]) == 0)
+		{
+			return(TRUE);
+		}
+	}
+	return(FALSE);
+}
+
+// Big Picture normally fills its screen. Its title is translated (in English "Steam Big
+// Picture Mode"), so the title is only a second way to recognise it,
+// for when it runs in a window.
+static BOOL LooksLikeBigPicture(HWND Window)
+{
+	wchar_t Class[64] = L"";
+	wchar_t Title[128] = L"";
+	RECT Rect;
+	MONITORINFO Monitor = { sizeof(Monitor) };
+
+	GetClassNameW(Window, Class, _countof(Class));
+	if (wcscmp(Class, L"SDL_app") != 0 || !IsWindowVisible(Window))
+	{
+		return(FALSE);
+	}
+	if (GetWindowRect(Window, &Rect) &&
+		GetMonitorInfoW(MonitorFromWindow(Window, MONITOR_DEFAULTTONEAREST), &Monitor) &&
+		EqualRect(&Rect, &Monitor.rcMonitor))
+	{
+		return(TRUE);
+	}
+	GetWindowTextW(Window, Title, _countof(Title));
+	return(wcsstr(Title, L"Big Picture") != NULL ||
+		wcsstr(Title, L"\x5927\x5C4F\x5E55") != NULL ||     // Simplified Chinese
+		wcsstr(Title, L"\x5927\x87A2\x5E55") != NULL);      // Traditional Chinese
+}
+
+static FOREGROUND_KIND ClassifyWindow(HWND Window)
+{
+	wchar_t Name[MAX_PATH];
+	DWORD ProcessId = 0;
+
+	if (Window == NULL)
+	{
+		return(FOREGROUND_NONE);
+	}
+	GetWindowThreadProcessId(Window, &ProcessId);
+	if (ProcessId == 0 || ProcessId == GetCurrentProcessId())
+	{
+		return(FOREGROUND_IGNORED);
+	}
+	if (!ProcessBaseName(ProcessId, Name, _countof(Name)))
+	{
+		return(FOREGROUND_OTHER);   // e.g. a game running as administrator
+	}
+	if (IsGameBarName(Name))
+	{
+		return(FOREGROUND_IGNORED);
+	}
+	if (_wcsicmp(Name, L"steamwebhelper.exe") == 0 && LooksLikeBigPicture(Window))
+	{
+		return(FOREGROUND_BIG_PICTURE);
+	}
+	return(FOREGROUND_OTHER);
+}
+
+static FOREGROUND_KIND ClassifyForeground(void)
+{
+	wchar_t Fake[16];
+	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_FAKE_FOREGROUND", Fake, _countof(Fake));
+	if (Length > 0 && Length < _countof(Fake))
+	{
+		if (_wcsicmp(Fake, L"bigpicture") == 0) return(FOREGROUND_BIG_PICTURE);
+		if (_wcsicmp(Fake, L"gamebar") == 0) return(FOREGROUND_IGNORED);
+		return(FOREGROUND_OTHER);
+	}
+	return(ClassifyWindow(GetForegroundWindow()));
+}
+
+// In a game the shortcut only means something if Steam is there to receive it.
+static BOOL SteamIsRunning(void)
+{
+	static ULONGLONG CheckedAt = 0;
+	static BOOL Running = FALSE;
+	ULONGLONG Now = GetTickCount64();
+	wchar_t Fake[MAX_PATH];
+
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		return(TRUE);
+	}
+	if (CheckedAt != 0 && Now - CheckedAt < 5000)
+	{
+		return(Running);
+	}
+	CheckedAt = Now;
+	Running = FALSE;
+	HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (Snapshot != INVALID_HANDLE_VALUE)
+	{
+		PROCESSENTRY32W Entry = { sizeof(Entry) };
+		if (Process32FirstW(Snapshot, &Entry))
+		{
+			do
+			{
+				if (_wcsicmp(Entry.szExeFile, L"steam.exe") == 0)
+				{
+					Running = TRUE;
+					break;
+				}
+			} while (Process32NextW(Snapshot, &Entry));
+		}
+		CloseHandle(Snapshot);
+	}
+	return(Running);
+}
+
+// ---- sending the shortcut --------------------------------------------------
+
+static void SendCtrlDigit(wchar_t Digit, const wchar_t* Press, const wchar_t* Meaning)
+{
+	wchar_t Fake[MAX_PATH];
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		TvLog(L"Test mode: would send Ctrl+%c (%s press: %s).", Digit, Press, Meaning);
+		return;
+	}
+
+	INPUT Down[2] = { 0 };
+	INPUT Up[2] = { 0 };
+	Down[0].type = INPUT_KEYBOARD;
+	Down[0].ki.wVk = VK_CONTROL;
+	Down[0].ki.wScan = (WORD)MapVirtualKeyW(VK_CONTROL, MAPVK_VK_TO_VSC);
+	Down[1].type = INPUT_KEYBOARD;
+	Down[1].ki.wVk = (WORD)Digit;
+	Down[1].ki.wScan = (WORD)MapVirtualKeyW((UINT)Digit, MAPVK_VK_TO_VSC);
+	Up[0] = Down[1];
+	Up[0].ki.dwFlags = KEYEVENTF_KEYUP;
+	Up[1] = Down[0];
+	Up[1].ki.dwFlags = KEYEVENTF_KEYUP;
+
+	// Down and up are sent apart: some programs miss a key that is pressed and
+	// released within the same instant.
+	UINT Sent = SendInput(_countof(Down), Down, sizeof(INPUT));
+	Sleep(40);
+	Sent += SendInput(_countof(Up), Up, sizeof(INPUT));
+	if (Sent != _countof(Down) + _countof(Up))
+	{
+		TvLog(L"Select %s press: could not send Ctrl+%c (error %lu).", Press, Digit, GetLastError());
+		return;
+	}
+	TvLog(L"Select %s press: sent Ctrl+%c (%s).", Press, Digit, Meaning);
+}
+
+static void OnShortPress(void)
+{
+	if (ClassifyForeground() == FOREGROUND_BIG_PICTURE)
+	{
+		SendCtrlDigit(L'1', L"short", L"Steam menu");
+	}
+}
+
+static void OnLongPress(void)
+{
+	FOREGROUND_KIND Kind = ClassifyForeground();
+	if (Kind == FOREGROUND_BIG_PICTURE)
+	{
+		SendCtrlDigit(L'2', L"long", L"Quick Access Menu");
+	}
+	else if (Kind == FOREGROUND_OTHER && SteamIsRunning())
+	{
+		SendCtrlDigit(L'1', L"long", L"Steam menu, from a game");
+	}
+}
+
+// ---- reading the controller ------------------------------------------------
+
+static BOOL ResolveXInput(void)
+{
+	static const wchar_t* Libraries[] = { L"xinput1_4.dll", L"xinput9_1_0.dll" };
+	for (size_t i = 0; i < _countof(Libraries) && gGetState == NULL; i++)
+	{
+		HMODULE Module = LoadLibraryExW(Libraries[i], NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+		if (Module != NULL)
+		{
+			gGetState = (XINPUT_GET_STATE)((void*)GetProcAddress(Module, "XInputGetState"));
+		}
+	}
+	return(gGetState != NULL);
+}
+
+// Combines all connected controllers into one: Steam Input shows a game a second,
+// virtual controller next to the real one, and both report the same press. Returns
+// FALSE when no controller is connected. Asking about an empty slot is slow, so empty
+// slots are only looked at again every couple of seconds.
+static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld)
+{
+	static ULONGLONG ProbeAt[XUSER_MAX_COUNT] = { 0 };
+	wchar_t Fake[MAX_PATH];
+	BOOL Any = FALSE;
+	ULONGLONG Now = GetTickCount64();
+
+	*Buttons = 0;
+	*TriggerHeld = FALSE;
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		return(ReadFakePad(Fake, Buttons));
+	}
+	if (gGetState == NULL)
+	{
+		return(FALSE);
+	}
+	for (DWORD i = 0; i < XUSER_MAX_COUNT; i++)
+	{
+		XINPUT_STATE State = { 0 };
+		if (Now < ProbeAt[i])
+		{
+			continue;
+		}
+		if (gGetState(i, &State) != ERROR_SUCCESS)
+		{
+			ProbeAt[i] = Now + REPROBE_MS;
+			continue;
+		}
+		Any = TRUE;
+		*Buttons |= State.Gamepad.wButtons;
+		if (State.Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD ||
+			State.Gamepad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD)
+		{
+			*TriggerHeld = TRUE;
+		}
+	}
+	return(Any);
+}
+
+static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
+{
+	BOOL WasDown = FALSE;
+	BOOL Fired = FALSE;      // The long press of this hold has been acted on.
+	BOOL Spoiled = FALSE;    // Another button joined in: this is a combination, not ours.
+	ULONGLONG PressedAt = 0;
+	UNREFERENCED_PARAMETER(Parameter);
+
+	for (;;)
+	{
+		WORD Buttons = 0;
+		BOOL TriggerHeld = FALSE;
+
+		if (!gEnabled)
+		{
+			WasDown = FALSE;
+			Sleep(300);
+			continue;
+		}
+		if (!ReadPad(&Buttons, &TriggerHeld))
+		{
+			WasDown = FALSE;
+			Sleep(250);   // No controller: nothing to watch.
+			continue;
+		}
+
+		BOOL Down = (Buttons & XINPUT_GAMEPAD_BACK) != 0;
+		BOOL Others = (Buttons & ~XINPUT_GAMEPAD_BACK) != 0 || TriggerHeld;
+		ULONGLONG Now = GetTickCount64();
+
+		if (Down && !WasDown)
+		{
+			PressedAt = Now;
+			Fired = FALSE;
+			Spoiled = Others;
+		}
+		else if (Down)
+		{
+			Spoiled = Spoiled || Others;
+			if (!Fired && !Spoiled && Now - PressedAt >= LONG_PRESS_MS)
+			{
+				Fired = TRUE;
+				OnLongPress();
+			}
+		}
+		else if (WasDown && !Fired && !Spoiled && Now - PressedAt >= MIN_PRESS_MS)
+		{
+			OnShortPress();
+		}
+		WasDown = Down;
+		Sleep(POLL_MS);
+	}
+}
+
+BOOL SteamKeysStart(void)
+{
+	wchar_t Fake[MAX_PATH];
+	if (InterlockedCompareExchange(&gStarted, 1, 0) != 0)
+	{
+		return(TRUE);
+	}
+	if (!FakePadPath(Fake, _countof(Fake)) && !ResolveXInput())
+	{
+		TvLog(L"XInput is not available; the Select button cannot open Steam's menus.");
+		return(FALSE);
+	}
+	HANDLE Thread = CreateThread(NULL, 0, SteamKeysThread, NULL, 0, NULL);
+	if (Thread == NULL)
+	{
+		TvLog(L"Could not start the controller thread (error %lu).", GetLastError());
+		InterlockedExchange(&gStarted, 0);
+		return(FALSE);
+	}
+	CloseHandle(Thread);
+	return(TRUE);
+}
+
+void SteamKeysEnable(BOOL Enabled)
+{
+	if (Enabled)
+	{
+		SteamKeysStart();
+	}
+	InterlockedExchange(&gEnabled, Enabled ? 1 : 0);
+}
+
+// ---- diagnostics -----------------------------------------------------------
+
+typedef struct _FIND_BIG_PICTURE
+{
+	HWND Window;
+} FIND_BIG_PICTURE;
+
+static BOOL CALLBACK FindBigPictureProc(HWND Window, LPARAM Parameter)
+{
+	FIND_BIG_PICTURE* Find = (FIND_BIG_PICTURE*)Parameter;
+	if (ClassifyWindow(Window) == FOREGROUND_BIG_PICTURE)
+	{
+		Find->Window = Window;
+		return(FALSE);
+	}
+	return(TRUE);
+}
+
+void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
+{
+	static const wchar_t* Kinds[] = { L"nothing", L"Steam Big Picture", L"ignored (Game Bar or this app)", L"another program" };
+	wchar_t Front[MAX_PATH] = L"?";
+	wchar_t Pads[64] = L"";
+	FIND_BIG_PICTURE Find = { NULL };
+	HWND Foreground = GetForegroundWindow();
+	DWORD ProcessId = 0;
+	int Connected = 0;
+
+	ResolveXInput();
+	for (DWORD i = 0; gGetState != NULL && i < XUSER_MAX_COUNT; i++)
+	{
+		XINPUT_STATE State = { 0 };
+		if (gGetState(i, &State) == ERROR_SUCCESS)
+		{
+			wchar_t Slot[8];
+			swprintf_s(Slot, _countof(Slot), L"%s%lu", Connected ? L"," : L"", i);
+			wcscat_s(Pads, _countof(Pads), Slot);
+			Connected++;
+		}
+	}
+	if (Foreground != NULL)
+	{
+		GetWindowThreadProcessId(Foreground, &ProcessId);
+		ProcessBaseName(ProcessId, Front, _countof(Front));
+	}
+	EnumWindows(FindBigPictureProc, (LPARAM)&Find);
+
+	swprintf_s(Text, TextCount,
+		L"XInput %s; controllers in slots: %s; in front: %s (%s); a Steam Big Picture window %s; Steam %s",
+		gGetState != NULL ? L"available" : L"missing",
+		Connected ? Pads : L"none",
+		Front, Kinds[ClassifyWindow(Foreground)],
+		Find.Window != NULL ? L"was found and recognised" : L"was not found",
+		SteamIsRunning() ? L"is running" : L"is not running");
+}

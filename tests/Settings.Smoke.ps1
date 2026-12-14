@@ -1,0 +1,356 @@
+param(
+    [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
+)
+
+$ErrorActionPreference = 'Stop'
+$Executable = (Resolve-Path $Executable).Path
+if (Get-Process CouchSwitch -ErrorAction SilentlyContinue) {
+    throw 'Exit CouchSwitch before running this interactive smoke test.'
+}
+
+Add-Type @'
+using System;
+using System.Text;
+using System.Threading;
+using System.Runtime.InteropServices;
+public static class SettingsTestWindow {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr w, uint m, IntPtr p, IntPtr l);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr p, IntPtr l,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr p, string text,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr p, StringBuilder text,
+        uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool RegisterHotKey(IntPtr w, int id, uint mods, uint key);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr w, int id);
+    static Thread hotkeyThread;
+    static ManualResetEvent release;
+    public static bool ReserveHotkey(uint mods, uint key) {
+        bool registered = false;
+        var ready = new ManualResetEvent(false);
+        release = new ManualResetEvent(false);
+        hotkeyThread = new Thread(() => {
+            registered = RegisterHotKey(IntPtr.Zero, 900, mods, key);
+            ready.Set();
+            release.WaitOne();
+            if (registered) UnregisterHotKey(IntPtr.Zero, 900);
+        });
+        hotkeyThread.Start();
+        ready.WaitOne();
+        ready.Dispose();
+        return registered;
+    }
+    public static void ReleaseHotkey() {
+        if (hotkeyThread == null) return;
+        release.Set();
+        hotkeyThread.Join();
+        release.Dispose();
+        hotkeyThread = null;
+    }
+    public static long Send(IntPtr w, uint m, long p, long l) {
+        IntPtr result;
+        if (w == IntPtr.Zero || SendMessageTimeout(w, m, (IntPtr)p, (IntPtr)l,
+                2, 3000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Window missing or unresponsive");
+        return result.ToInt64();
+    }
+    public static string Text(IntPtr w) {
+        var text = new StringBuilder(512);
+        IntPtr result;
+        if (SendMessageTimeout(w, 13, (IntPtr)text.Capacity, text, 2, 3000, out result) == IntPtr.Zero)
+            throw new InvalidOperationException("Cannot read control text");
+        return text.ToString();
+    }
+    public static bool SetText(IntPtr w, string text) {
+        IntPtr result;
+        return SendMessageTimeout(w, 12, IntPtr.Zero, text, 2, 3000, out result) != IntPtr.Zero
+            && result != IntPtr.Zero;
+    }
+}
+'@
+
+$configPath = 'Software\CouchSwitch'
+$runPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$configKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($configPath)
+$hadConfigKey = $null -ne $configKey
+$backup = @{}
+if ($configKey) {
+    foreach ($name in $configKey.GetValueNames()) {
+        $backup[$name] = @($configKey.GetValue($name), $configKey.GetValueKind($name))
+    }
+    $configKey.Dispose()
+}
+$runKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath)
+$runBackup = $null
+if ($runKey) {
+    if ($runKey.GetValueNames() -contains 'CouchSwitch') {
+        $runBackup = @($runKey.GetValue('CouchSwitch'), $runKey.GetValueKind('CouchSwitch'))
+    }
+    $runKey.Dispose()
+}
+$app = $null
+$target = $null
+$targetPath = Join-Path ([IO.Path]::GetTempPath()) ("UPBSettingsTest-" + [Guid]::NewGuid().ToString('N') + '.exe')
+$dialog = [IntPtr]::Zero
+
+function Assert($Condition, [string]$Message) {
+    if (-not $Condition) { throw $Message }
+}
+function Wait-Window([string]$Title) {
+    for ($i = 0; $i -lt 60; $i++) {
+        $w = [SettingsTestWindow]::FindWindow('#32770', $Title)
+        if ($w -ne [IntPtr]::Zero -and [SettingsTestWindow]::IsWindowVisible($w) -and
+            ($Title -ne 'CouchSwitch Settings' -or
+                [SettingsTestWindow]::GetDlgItem($w, 227) -ne [IntPtr]::Zero)) { return $w }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Window not ready: $Title (handle=$w, visible=$([SettingsTestWindow]::IsWindowVisible($w)), OK=$([SettingsTestWindow]::GetDlgItem($w, 1)))"
+}
+function Control([int]$Id) { [SettingsTestWindow]::GetDlgItem($script:dialog, $Id) }
+function Set-Check([int]$Id, [bool]$Checked) {
+    [void][SettingsTestWindow]::Send((Control $Id), 241, [int]$Checked, 0)
+    [void][SettingsTestWindow]::Send($script:dialog, 273, $Id, 0)
+}
+function Set-Text([int]$Id, [string]$Text) {
+    Assert ([SettingsTestWindow]::SetText((Control $Id), $Text)) "Set text failed: $Id"
+}
+function Command([int]$Id) {
+    [void][SettingsTestWindow]::PostMessage($script:dialog, 273, [IntPtr]$Id, [IntPtr]::Zero)
+}
+function Apply {
+    Command 226
+    for ($i = 0; $i -lt 60; $i++) {
+        if ([SettingsTestWindow]::Text((Control 227)) -eq 'Saved. All changes are active.') { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Settings were not applied'
+}
+function Reject {
+    Command 226
+    $errorWindow = Wait-Window 'CouchSwitch - Settings'
+    Dismiss-Message $errorWindow
+}
+function Dismiss-Message([IntPtr]$Window) {
+    [void][SettingsTestWindow]::PostMessage($Window, 16, [IntPtr]::Zero, [IntPtr]::Zero)
+    for ($i = 0; $i -lt 60; $i++) {
+        if (-not [SettingsTestWindow]::IsWindowVisible($Window)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Message box did not close'
+}
+function Read-Config {
+    Get-ItemProperty 'HKCU:\Software\CouchSwitch'
+}
+function Close-App {
+    if ($script:app -and -not $script:app.HasExited) {
+        $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
+        [void][SettingsTestWindow]::PostMessage($main, 16, [IntPtr]::Zero, [IntPtr]::Zero)
+        Assert ($script:app.WaitForExit(5000)) 'App did not exit gracefully'
+    }
+}
+function Assert-TargetPaused([bool]$Paused) {
+    for ($i = 0; $i -lt 30; $i++) {
+        $script:target.Refresh()
+        $suspended = @($script:target.Threads | Where-Object {
+            $_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended'
+        }).Count -gt 0
+        if ($suspended -eq $Paused) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw "Test target paused state did not become $Paused"
+}
+
+try {
+    $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path $compiler)) {
+        $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    }
+    & $compiler /nologo /target:winexe "/out:$targetPath" (Join-Path $PSScriptRoot 'PauseTarget.cs')
+    Assert ($LASTEXITCODE -eq 0) 'Could not build isolated pause test target'
+    $target = Start-Process $targetPath -PassThru
+
+    # Use known settings, and restore the exact original values in finally.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($configPath)
+    foreach ($name in $key.GetValueNames()) { $key.DeleteValue($name) }
+    $key.Dispose()
+    $app = Start-Process $Executable -ArgumentList '--settings' -PassThru
+    $dialog = Wait-Window 'CouchSwitch Settings'
+    Assert ([SettingsTestWindow]::Send((Control 215), 326, 0, 0) -eq 254) 'Not all virtual keys are available'
+    Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 1) 'Sleep pause default missing'
+
+    Set-Check 211 $true
+    Set-Check 212 $false
+    Set-Check 213 $false
+    Set-Check 214 $true
+    Set-Check 210 $false
+    Set-Check 216 $true
+    Set-Check 217 $false
+    Set-Check 218 $true
+    Set-Check 219 $true
+    [void][SettingsTestWindow]::Send((Control 215), 334, 0x79 - 1, 0)
+    Set-Text 220 'CouchSwitch.exe'
+    Apply
+    $expected = @{
+        Debug=1; TrayIcon=0; PauseOnSleep=0; WidgetPause=0; Autostart=1; SteamSelectKeys=0
+        PauseKey=0x79; PauseKeyModifiers=11; ProcessNameToPause='CouchSwitch.exe'
+    }
+    $saved = Read-Config
+    foreach ($name in $expected.Keys) {
+        Assert ($saved.$name -eq $expected[$name]) "Round-trip mismatch: $name (actual=$($saved.$name), expected=$($expected[$name]))"
+    }
+    $startup = Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' CouchSwitch
+    Assert ($startup -eq "`"$Executable`" --background") 'Startup command not registered correctly'
+    $registered = [SettingsTestWindow]::ReserveHotkey(11, 0x79)
+    [SettingsTestWindow]::ReleaseHotkey()
+    Assert (-not $registered) 'New hotkey was not registered live'
+    $widgetOpen = $false
+    try {
+        $event = [Threading.EventWaitHandle]::OpenExisting('Global\CouchSwitchPause')
+        $event.Dispose()
+        $widgetOpen = $true
+    } catch [Threading.WaitHandleCannotBeOpenedException] {}
+    Assert (-not $widgetOpen) 'Widget event still exists after disabling it'
+    Write-Output 'PASS: all 9 settings, live hotkey, widget disable, startup registration'
+
+    $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
+    [void][SettingsTestWindow]::PostMessage($main, 786, [IntPtr]2, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 200
+    [void][SettingsTestWindow]::Send($dialog, 0, 0, 0)
+    Write-Output 'PASS: shortcut cannot suspend its own settings process'
+
+    $reserved = [SettingsTestWindow]::ReserveHotkey(6, 0x78)
+    Assert $reserved 'Unable to reserve conflict-test shortcut'
+    Set-Check 217 $true
+    Set-Check 218 $false
+    Set-Check 219 $false
+    [void][SettingsTestWindow]::Send((Control 215), 334, 0x78 - 1, 0)
+    Reject
+    Assert ((Read-Config).PauseKey -eq 0x79) 'Conflicting shortcut was saved'
+    [SettingsTestWindow]::ReleaseHotkey()
+    Write-Output 'PASS: hotkey conflict rollback'
+
+    Set-Check 211 $false
+    Set-Check 214 $false
+    Set-Check 213 $true
+    Set-Text 220 ''
+    Apply
+    $event = [Threading.EventWaitHandle]::OpenExisting('Global\CouchSwitchPause')
+    $event.Dispose()
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath)
+    Assert ($null -eq $key.GetValue('CouchSwitch')) 'Startup was not disabled'
+    $key.Dispose()
+    Assert ((Read-Config).ProcessNameToPause -eq '') 'Empty target was not saved'
+    Set-Check 213 $false
+    Apply
+    Set-Text 220 'unsaved.exe'
+    Command 2
+    Start-Sleep -Milliseconds 200
+    Assert ((Read-Config).ProcessNameToPause -eq '') 'Cancel saved changes'
+    $second = Start-Process $Executable -PassThru
+    Assert ($second.WaitForExit(5000)) 'Second instance did not exit'
+    $dialog = Wait-Window 'CouchSwitch Settings'
+    Assert ([SettingsTestWindow]::Text((Control 220)) -eq '') 'Reopened settings contain cancelled edits'
+    Assert (@(Get-Process CouchSwitch).Count -eq 1) 'More than one app instance exists'
+    Write-Output 'PASS: cancel, startup removal, widget re-enable, hidden-tray single-instance access'
+
+    Close-App
+    $app = Start-Process $Executable -ArgumentList '--settings' -PassThru
+    $dialog = Wait-Window 'CouchSwitch Settings'
+    Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 0) 'Auto-pause did not survive restart'
+    Set-Check 212 $true
+    Set-Check 210 $true
+    Set-Check 213 $true
+    Apply
+    Command 1
+    Start-Sleep -Milliseconds 200
+    Assert ([SettingsTestWindow]::FindWindow('#32770', 'CouchSwitch Settings') -eq [IntPtr]::Zero) 'Save & close did not close'
+    $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
+    [void][SettingsTestWindow]::PostMessage($main, 1025, [IntPtr]::Zero, [IntPtr]514)
+    $dialog = Wait-Window 'CouchSwitch Settings'
+    Write-Output 'PASS: persistence after restart, feature re-enable, save & close, tray settings entry'
+
+    Set-Text 220 ([IO.Path]::GetFileName($targetPath))
+    Apply
+    [void][SettingsTestWindow]::Send($main, 536, 4, 0)
+    Assert-TargetPaused $true
+    [void][SettingsTestWindow]::Send($main, 536, 18, 0)
+    Assert-TargetPaused $false
+    Set-Check 210 $false
+    Apply
+    [void][SettingsTestWindow]::Send($main, 536, 4, 0)
+    Assert-TargetPaused $false
+    $event = [Threading.EventWaitHandle]::OpenExisting('Global\CouchSwitchPause')
+    [void]$event.Set()
+    Assert-TargetPaused $true
+    Set-Check 210 $true
+    Apply
+    [void][SettingsTestWindow]::Send($main, 536, 4, 0)
+    [void][SettingsTestWindow]::Send($main, 536, 18, 0)
+    Assert-TargetPaused $true
+    [void]$event.Set()
+    Assert-TargetPaused $false
+    $event.Dispose()
+    [void][SettingsTestWindow]::Send($main, 536, 4, 0)
+    Assert-TargetPaused $true
+    Set-Check 210 $false
+    Set-Check 213 $false
+    Apply
+    Assert-TargetPaused $false
+    Write-Output 'PASS: sleep/wake auto-pause, disabled auto-pause, manual-pause ownership, disabling while auto-paused'
+
+    Set-Check 213 $true
+    Apply
+    $event = [Threading.EventWaitHandle]::OpenExisting('Global\CouchSwitchPause')
+    [void]$event.Set()
+    Assert-TargetPaused $true
+    $event.Dispose()
+    Close-App
+    Assert-TargetPaused $false
+    Write-Output 'PASS: exit resumes the paused test process'
+
+    Assert ([SettingsTestWindow]::ReserveHotkey(6, 0x78)) 'Unable to reserve startup-conflict shortcut'
+    $app = Start-Process $Executable -ArgumentList '--background' -PassThru
+    $warning = Wait-Window 'CouchSwitch Error'
+    Dismiss-Message $warning
+    $dialog = Wait-Window 'CouchSwitch Settings'
+    [SettingsTestWindow]::ReleaseHotkey()
+    Apply
+    $registered = [SettingsTestWindow]::ReserveHotkey(6, 0x78)
+    [SettingsTestWindow]::ReleaseHotkey()
+    Assert (-not $registered) 'Unavailable startup hotkey was not recovered'
+    Close-App
+    Write-Output 'PASS: startup hotkey conflict opens settings and can be repaired'
+}
+finally {
+    [SettingsTestWindow]::ReleaseHotkey()
+    if ($app -and -not $app.HasExited) {
+        try { Close-App } catch {
+            Stop-Process -Id $app.Id -Force
+            Write-Warning "Test app required forced cleanup: $_"
+        }
+        if ($target -and -not $target.HasExited) {
+            Stop-Process -Id $target.Id -Force
+            $target.WaitForExit()
+        }
+        if (Test-Path -LiteralPath $targetPath) { Remove-Item -LiteralPath $targetPath }
+    }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($configPath)
+    foreach ($name in $key.GetValueNames()) { $key.DeleteValue($name) }
+    foreach ($name in $backup.Keys) { $key.SetValue($name, $backup[$name][0], $backup[$name][1]) }
+    $key.Dispose()
+    if (-not $hadConfigKey) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($configPath, $false) }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runPath)
+    if ($runBackup) { $key.SetValue('CouchSwitch', $runBackup[0], $runBackup[1]) }
+    else { $key.DeleteValue('CouchSwitch', $false) }
+    $key.Dispose()
+}

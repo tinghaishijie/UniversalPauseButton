@@ -21,14 +21,20 @@
     <ClInclude Include="Main.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="Settings.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
-    <ResourceCompile Include="UniversalPauseButton.rc">
+    <ResourceCompile Include="CouchSwitch.rc">
+      <Filter>Resource Files</Filter>
+    </ResourceCompile>
+    <ResourceCompile Include="Settings.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
-    <Image Include="pause.ico">
+    <Image Include="CouchSwitch.ico">
       <Filter>Resource Files</Filter>
     </Image>
   </ItemGroup>

@@ -1,0 +1,69 @@
+#include <windows.h>
+#include "Settings.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_SETTINGS DIALOGEX 0, 0, 420, 258
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "CouchSwitch Settings"
+FONT 9, "Segoe UI"
+BEGIN
+    GROUPBOX "General", -1, 10, 8, 400, 96
+    CONTROL "Automatically pause on sleep and resume on wake", IDC_PAUSE_ON_SLEEP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 23, 365, 13
+    CONTROL "Start with Windows (current user sign-in)", IDC_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 41, 365, 13
+    CONTROL "Show tray icon", IDC_TRAY_ICON, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 59, 170, 13
+    CONTROL "Enable Game Bar widget", IDC_WIDGET_PAUSE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 59, 180, 13
+    CONTROL "Show debug console", IDC_DEBUG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 77, 170, 13
+    CONTROL "Select button opens Steam menus", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
+
+    GROUPBOX "Pause shortcut and target", -1, 10, 111, 400, 92
+    LTEXT "Key:", -1, 20, 128, 25, 13
+    COMBOBOX IDC_PAUSE_KEY, 48, 125, 145, 150, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    CONTROL "Ctrl", IDC_MOD_CTRL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 205, 128, 44, 13
+    CONTROL "Shift", IDC_MOD_SHIFT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 253, 128, 48, 13
+    CONTROL "Alt", IDC_MOD_ALT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 305, 128, 40, 13
+    CONTROL "Win", IDC_MOD_WIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 349, 128, 45, 13
+    LTEXT "Process name:", -1, 20, 154, 80, 13
+    EDITTEXT IDC_PROCESS_NAME, 105, 151, 290, 16, ES_AUTOHSCROLL
+    LTEXT "Leave empty to pause the foreground app; otherwise enter e.g. game.exe.", -1, 20, 176, 375, 18
+
+    LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 211, 392, 14
+    PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 235, 90, 16
+    DEFPUSHBUTTON "Save && close", IDOK, 178, 235, 86, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 270, 235, 64, 16
+    PUSHBUTTON "Apply", IDC_APPLY, 340, 235, 64, 16
+END
+
+IDD_TV_SETTINGS DIALOGEX 0, 0, 330, 338
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "CouchSwitch TV and display"
+FONT 9, "Segoe UI"
+BEGIN
+    GROUPBOX "Sony TV (controlled over the network)", -1, 10, 8, 310, 108
+    CONTROL "Control the TV over the network", IDC_TV_ENABLED, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 22, 290, 13
+    LTEXT "TV address:", -1, 20, 43, 72, 13
+    EDITTEXT IDC_TV_HOST, 95, 40, 150, 16, ES_AUTOHSCROLL
+    PUSHBUTTON "Find", IDC_TV_FIND, 252, 40, 58, 16
+    LTEXT "Pre-shared key:", -1, 20, 64, 72, 13
+    EDITTEXT IDC_TV_PSK, 95, 61, 150, 16, ES_AUTOHSCROLL | ES_PASSWORD
+    LTEXT "", IDC_TV_PSK_HINT, 95, 79, 215, 11
+    LTEXT "PC is on HDMI:", -1, 20, 96, 72, 13
+    EDITTEXT IDC_TV_HDMI, 95, 93, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
+    PUSHBUTTON "Test connection", IDC_TV_TEST, 232, 93, 78, 16
+
+    GROUPBOX "When the TV follows the PC", -1, 10, 122, 310, 132
+    CONTROL "Turn the TV off when the PC goes to sleep", IDC_TV_OFF_SLEEP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 136, 290, 13
+    CONTROL "Turn the TV on and select the PC's input when the PC wakes", IDC_TV_ON_RESUME, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 152, 290, 13
+    CONTROL "Only once a person is at the PC (not on Wake-on-LAN)", IDC_TV_WAKE_USER_ONLY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 32, 168, 278, 13
+    CONTROL "Turn the TV on and select the PC's input when the PC starts", IDC_TV_ON_STARTUP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 184, 290, 13
+    CONTROL "Turn the TV off when the PC shuts down", IDC_TV_OFF_SHUTDOWN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 200, 290, 13
+    CONTROL "Only in Xbox Mode with the TV as the only display", IDC_TV_XBOX_ONLY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 216, 290, 13
+    CONTROL "While streaming: TV output and Xbox Mode, with the TV off", IDC_TV_STREAM_ON_TV, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 232, 290, 13
+
+    LTEXT "The TV's monitor ID starts with:", -1, 14, 265, 130, 13
+    EDITTEXT IDC_TV_MONITOR_ID, 148, 262, 50, 16, ES_AUTOHSCROLL | ES_UPPERCASE
+    LTEXT "", IDC_TV_STATUS, 14, 286, 302, 22
+    DEFPUSHBUTTON "OK", IDOK, 186, 316, 64, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 256, 316, 64, 16
+END

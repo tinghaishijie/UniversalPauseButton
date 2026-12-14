@@ -1,0 +1,47 @@
+#pragma once
+
+#define IDD_SETTINGS 201
+#define IDC_PAUSE_ON_SLEEP 210
+#define IDC_AUTOSTART 211
+#define IDC_TRAY_ICON 212
+#define IDC_WIDGET_PAUSE 213
+#define IDC_DEBUG 214
+#define IDC_PAUSE_KEY 215
+#define IDC_MOD_CTRL 216
+#define IDC_MOD_SHIFT 217
+#define IDC_MOD_ALT 218
+#define IDC_MOD_WIN 219
+#define IDC_PROCESS_NAME 220
+#define IDC_APPLY 226
+#define IDC_SETTINGS_STATUS 227
+
+#define IDM_SETTINGS 301
+#define IDM_EXIT 302
+#define WM_APP_SETTINGS (WM_APP + 2)
+
+// "TV and display" entry points.
+#define IDC_TV_SETTINGS 228
+#define IDC_STEAM_SELECT 229
+#define IDM_SWITCH_DISPLAY 303
+#define IDM_TV_ON 304
+#define IDM_TV_OFF 305
+#define IDM_TV_SETTINGS 306
+
+// "TV and display" dialog.
+#define IDD_TV_SETTINGS 202
+#define IDC_TV_ENABLED 240
+#define IDC_TV_HOST 241
+#define IDC_TV_FIND 242
+#define IDC_TV_PSK 243
+#define IDC_TV_PSK_HINT 244
+#define IDC_TV_HDMI 245
+#define IDC_TV_TEST 246
+#define IDC_TV_OFF_SLEEP 247
+#define IDC_TV_ON_RESUME 248
+#define IDC_TV_ON_STARTUP 249
+#define IDC_TV_OFF_SHUTDOWN 250
+#define IDC_TV_XBOX_ONLY 251
+#define IDC_TV_MONITOR_ID 252
+#define IDC_TV_STATUS 253
+#define IDC_TV_WAKE_USER_ONLY 254
+#define IDC_TV_STREAM_ON_TV 255
