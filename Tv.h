@@ -29,6 +29,7 @@ typedef struct _TV_CONFIG
 #define TV_ERR_NETWORK  (-1)     // Could not reach the TV.
 #define TV_ERR_AUTH      403     // The TV rejected the pre-shared key (or IP control is off).
 #define TV_ERR_CONFIG   (-2)     // No TV address configured.
+#define TV_ERR_OFF      (-3)     // The TV is in standby, where it accepts volume keys and ignores them.
 
 void TvDefaults(TV_CONFIG* Tv);
 DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv);
@@ -44,6 +45,7 @@ int TvSetPower(const TV_CONFIG* Tv, BOOL On, DWORD TimeoutMs);
 int TvSetInput(const TV_CONFIG* Tv);
 int TvVolumeStep(const TV_CONFIG* Tv, BOOL Up);
 int TvMuteToggle(const TV_CONFIG* Tv);
+int TvGetVolume(const TV_CONFIG* Tv, int* Volume, int* Muted);
 int TvQuerySystem(const TV_CONFIG* Tv, wchar_t* Model, size_t ModelCount, wchar_t* Mac, size_t MacCount);
 BOOL TvIsShowingPc(const TV_CONFIG* Tv);
 

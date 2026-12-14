@@ -22,6 +22,17 @@ public static class TvTestWindow {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr p, IntPtr l);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr OpenEventW(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll")] static extern bool SetEvent(IntPtr e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    // What a button of the Game Bar widget does: set one of the app's named events.
+    public static bool Signal(string name) {
+        IntPtr e = OpenEventW(2, false, name);
+        if (e == IntPtr.Zero) return false;
+        bool ok = SetEvent(e);
+        CloseHandle(e);
+        return ok;
+    }
 }
 '@
 
@@ -262,6 +273,62 @@ try {
     Check 'TV mode: then turns the TV on and selects HDMI 3' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 20)
     StopApp
 
+    ''
+    'TV volume from the Game Bar widget (its button presses are simulated):'
+    SetValue WidgetPause 1
+    Control 'power=1&psk=testkey&volumeUnsupported=0'
+    StartApp '1'
+    function Press([string]$Button, [int]$Times = 1) {
+        $ok = $true
+        for ($i = 0; $i -lt $Times; $i++) {
+            $ok = [TvTestWindow]::Signal("Global\CouchSwitch$Button") -and $ok
+            Start-Sleep -Milliseconds 60
+        }
+        $ok
+    }
+    # What the app tells the widget: the last two lines of its state file, which is only
+    # there when the widget is installed.
+    $widgetDir = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Filter '49ea3fb1-1591-434f-99ae-afec90b1a17c_*' -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+    $stateFile = if ($widgetDir) { Join-Path $widgetDir.FullName 'LocalState\state.dat' } else { $null }
+    function Told([string]$Pattern) {
+        if (-not $stateFile) { return $true }
+        WaitUntil { try { $l = @(Get-Content $stateFile -Encoding Unicode -ErrorAction Stop); $l.Count -ge 6 -and $l[4] -eq '1' -and $l[5] -match $Pattern } catch { $false } } 5
+    }
+    $volume = (State).volume
+    Check 'the app listens for the volume buttons' (Press VolumeUp)
+    Check 'volume up raises the TV volume by one' (WaitUntil { (State).volume -eq $volume + 1 } 5)
+    Check 'the widget is told the new volume' (Told "^\d+ 0 0 $($volume + 1) 0$")
+    Press VolumeDown 4 | Out-Null
+    Check 'four presses of volume down lower it by four' (WaitUntil { (State).volume -eq $volume - 3 } 5)
+    Check 'the widget is told the volume after the last press' (Told "^\d+ 0 0 $($volume - 3) 0$")
+    Press Mute | Out-Null
+    Check 'mute mutes the TV' (WaitUntil { (State).mute } 5)
+    Check 'the widget is told that the TV is muted' (Told '^\d+ 1 0 -?\d+ 1$')
+    Press Mute | Out-Null
+    Check 'mute again unmutes it' (WaitUntil { -not (State).mute } 5)
+    Control 'volumeUnsupported=1'
+    $keys = @((State).ircc).Count
+    Press VolumeUp | Out-Null
+    Check 'a TV that refuses gets the remote-control key instead' (WaitUntil { @((State).ircc).Count -eq $keys + 1 -and @((State).ircc)[-1] -eq 'AAAAAQAAAAEAAAASAw==' } 5)
+    Check 'the widget is told that the volume is not known' (Told '^\d+ 0 0 -1 -1$')
+    Control 'power=0'
+    Press VolumeUp | Out-Null
+    Check 'a TV in standby: the widget is told that the TV is off' (Told '^\d+ 0 -3 -1 -1$')
+    Control 'power=1'
+    Control 'volumeUnsupported=0&psk=other'
+    $volume = (State).volume
+    Press VolumeUp 3 | Out-Null
+    Check 'wrong key: the widget is told about the failure' (Told '^\d+ 0 403 -1 -1$')
+    Start-Sleep -Seconds 1
+    Check 'wrong key: nothing reaches the TV' ((State).volume -eq $volume -and @((State).ircc).Count -eq $keys + 2)
+    Control 'psk=testkey'
+    Press VolumeUp | Out-Null
+    Check 'the volume buttons work again once the key is right' (WaitUntil { (State).volume -eq $volume + 1 } 5)
+    StopApp
+    Check 'after the app exits the volume buttons have nothing to signal' (-not (Press VolumeUp))
+    SetValue WidgetPause 0
+
+    ''
     'Select button and Steam menus (controller and foreground window are simulated):'
     SetValue SteamSelectKeys 1
     $pad = "$Dir\pad.txt"

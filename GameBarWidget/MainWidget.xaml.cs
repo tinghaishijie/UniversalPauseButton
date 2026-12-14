@@ -14,10 +14,11 @@ using Windows.UI.Xaml.Navigation;
 namespace CouchSwitch.Widget
 {
     /// <summary>
-    /// The widget page: a Pause/Resume row and a Switch display row.
+    /// The widget page: a Pause/Resume row, a Switch display row and a TV volume row.
     ///
-    /// Widget -> app: each row signals a named event that CouchSwitch.exe creates
-    /// (Global\CouchSwitchPause, Global\CouchSwitchDisplay); the
+    /// Widget -> app: each button signals a named event that CouchSwitch.exe creates
+    /// (Global\CouchSwitchPause, Global\CouchSwitchDisplay, Global\CouchSwitchVolumeDown,
+    /// Global\CouchSwitchVolumeUp, Global\CouchSwitchMute); the
     /// desktop app does the actual work, exactly as if the hotkey or tray menu were used.
     ///
     /// App -> widget: the desktop app writes a tiny file (state.dat) into this widget's
@@ -35,10 +36,13 @@ namespace CouchSwitch.Widget
     /// </summary>
     public sealed partial class MainWidget : Page
     {
-        // Must match PAUSE_SIGNAL_EVENT_NAME / SWITCH_SIGNAL_EVENT_NAME /
-        // WIDGET_STATE_FILE_NAME / WIDGET_LAUNCH_PROTOCOL in Main.h.
+        // Must match PAUSE_SIGNAL_EVENT_NAME / SWITCH_SIGNAL_EVENT_NAME / the three
+        // volume event names / WIDGET_STATE_FILE_NAME / WIDGET_LAUNCH_PROTOCOL in Main.h.
         private const string EventName = "Global\\CouchSwitchPause";
         private const string SwitchEventName = "Global\\CouchSwitchDisplay";
+        private const string VolumeDownEventName = "Global\\CouchSwitchVolumeDown";
+        private const string VolumeUpEventName = "Global\\CouchSwitchVolumeUp";
+        private const string MuteEventName = "Global\\CouchSwitchMute";
         private const string StateFileName = "state.dat";
         private const string LaunchUri = "couchswitch:launch";
 
@@ -54,6 +58,24 @@ namespace CouchSwitch.Widget
         // Game Bar forwards the key press that brought the controller into the widget; it
         // arrives a few milliseconds after the focus does (2 to 6 ms measured).
         private const long EntryKeyMs = 100;
+
+        // How often the state file is read: normally, and for a moment after a volume
+        // press, so that the TV's new volume shows up without a visible delay.
+        private const int PollMs = 400;
+        private const int FastPollMs = 100;
+        private const int FastPollTicks = 30;
+
+        // A volume button held down repeats. One hold sends at most this many steps, in
+        // case the release never arrives (Game Bar closing mid-press): the volume must
+        // not run away. Presses further apart than HoldGapMs are separate holds.
+        private const int MaxStepsPerHold = 20;
+        private const long HoldGapMs = 400;
+
+        // Result codes of the desktop app (Tv.h).
+        private const int TvErrNetwork = -1;
+        private const int TvErrConfig = -2;
+        private const int TvErrOff = -3;
+        private const int TvErrAuth = 403;
 
         private const uint EVENT_MODIFY_STATE = 0x0002;
 
@@ -93,6 +115,10 @@ namespace CouchSwitch.Widget
         private readonly string _focusLogPath;   // null unless the debug flag file exists
         private long _lastKeyDownMs = -100000;   // when a direction key was last pressed here
         private long _enteredMs = -100000;       // when focus last came in from outside the page
+        private int _fastTicksLeft;              // ticks left at the fast poll rate
+        private long _volumeSeen = -1;           // number of the last volume result shown; -1: none read yet
+        private long _lastStepMs = -100000;      // when a volume button last sent a step
+        private int _stepsThisHold;              // steps sent by the hold in progress
         private bool _selfFocusing;              // true while this page moves focus itself
 
         public MainWidget()
@@ -127,8 +153,21 @@ namespace CouchSwitch.Widget
 
             ApplyTheme(ElementTheme.Dark, 1.0);
 
-            _timer.Interval = TimeSpan.FromMilliseconds(400);
-            _timer.Tick += (s, e) => RefreshState();
+            // Down from the second row lands in the middle of the volume row.
+            SwitchButton.XYFocusDown = MuteButton;
+            MuteText.Text = T("Mute TV", "电视静音");
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeDownButton, T("TV volume down", "电视音量减"));
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeUpButton, T("TV volume up", "电视音量加"));
+
+            _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
+            _timer.Tick += (s, e) =>
+            {
+                RefreshState();
+                if (_fastTicksLeft > 0 && --_fastTicksLeft == 0)
+                {
+                    _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
+                }
+            };
             this.Loaded += (s, e) =>
             {
                 RefreshState();
@@ -372,10 +411,20 @@ namespace CouchSwitch.Widget
                 // switch is still in progress. Older apps write only two lines.
                 string screen = string.Empty;
                 bool switching = false;
+                // Line 5: 1 when a TV is set up. Line 6: the outcome of the last volume
+                // request, "number kind result volume mute". An app that predates the
+                // volume row writes neither, and the row is then disabled.
+                bool tvReady = false;
+                string volumeReport = string.Empty;
 
                 try
                 {
                     string text = System.IO.File.ReadAllText(_stateFilePath);
+                    if (text.Length == 0)
+                    {
+                        // Caught the app between emptying the file and writing it.
+                        return;
+                    }
                     exists = true;
                     string[] lines = text.Replace("\r", string.Empty).Split('\n');
                     if (lines.Length > 0)
@@ -393,6 +442,14 @@ namespace CouchSwitch.Widget
                     if (lines.Length > 3)
                     {
                         switching = lines[3].Trim() == "1";
+                    }
+                    if (lines.Length > 4)
+                    {
+                        tvReady = lines[4].Trim() == "1";
+                    }
+                    if (lines.Length > 5)
+                    {
+                        volumeReport = lines[5].Trim();
                     }
                 }
                 catch (System.IO.FileNotFoundException)
@@ -438,6 +495,7 @@ namespace CouchSwitch.Widget
                     ApplyPausedLook();
                 }
                 UpdateSwitchButton(exists, screen, switching);
+                UpdateVolumeRow(exists && tvReady, volumeReport);
 
                 if (_transientStatus != null && DateTime.UtcNow < _transientUntil)
                 {
@@ -486,10 +544,76 @@ namespace CouchSwitch.Widget
             }
         }
 
+        /// <summary>
+        /// The third row needs the app running with a TV set up. A volume result that the
+        /// app has published since the last look is shown in the status line for a moment.
+        /// </summary>
+        private void UpdateVolumeRow(bool available, string report)
+        {
+            VolumeDownButton.IsEnabled = available;
+            MuteButton.IsEnabled = available;
+            VolumeUpButton.IsEnabled = available;
+
+            string[] parts = report.Split(' ');
+            long number;
+            int kind, result, level, muted;
+            if (parts.Length < 5 ||
+                !long.TryParse(parts[0], out number) || !int.TryParse(parts[1], out kind) ||
+                !int.TryParse(parts[2], out result) || !int.TryParse(parts[3], out level) ||
+                !int.TryParse(parts[4], out muted))
+            {
+                return;
+            }
+            bool first = _volumeSeen < 0;
+            bool isNew = number != _volumeSeen;
+            _volumeSeen = number;
+            // The result found when the widget opens is old news, and so is the empty one
+            // of an app that has just started.
+            if (first || !isNew || number == 0)
+            {
+                return;
+            }
+
+            if (result != 0)
+            {
+                ShowError(result == TvErrNetwork ? T("Can't reach the TV.", "无法连接电视。")
+                    : result == TvErrOff ? T("The TV is off.", "电视没有开机。")
+                    : result == TvErrAuth ? T("The TV rejected the key. Check the TV settings in CouchSwitch.", "电视拒绝了密钥，请检查 CouchSwitch 的电视设置。")
+                    : result == TvErrConfig ? T("No TV is set up in CouchSwitch.", "CouchSwitch 中尚未设置电视。")
+                    : T("The TV refused the request (", "电视拒绝了请求（") + result + T(").", "）。"));
+                return;
+            }
+
+            string message;
+            if (kind == 1 && muted >= 0)
+            {
+                message = muted == 1 ? T("TV muted.", "电视已静音。") : T("TV sound on.", "电视已取消静音。");
+            }
+            else if (kind == 1)
+            {
+                message = T("TV mute switched.", "已切换电视静音。");
+            }
+            else if (level >= 0)
+            {
+                message = T("TV volume: ", "电视音量：") + level + (muted == 1 ? T(" (muted)", "（静音中）") : string.Empty);
+            }
+            else
+            {
+                message = T("TV volume changed.", "已调整电视音量。");
+            }
+            ShowStatus(message, 3);
+        }
+
         private void ShowError(string message)
         {
+            ShowStatus(message, 5);
+        }
+
+        /// <summary>Keeps a message in the status line for a few seconds.</summary>
+        private void ShowStatus(string message, int seconds)
+        {
             _transientStatus = message;
-            _transientUntil = DateTime.UtcNow.AddSeconds(5);
+            _transientUntil = DateTime.UtcNow.AddSeconds(seconds);
             StatusText.Text = message;
         }
 
@@ -562,6 +686,60 @@ namespace CouchSwitch.Widget
             // The app marks the switch as in progress in the state file; show it at once.
             SwitchButton.IsEnabled = false;
             SwitchText.Text = T("Switching…", "正在切换…");
+        }
+
+        /// <summary>
+        /// One step of TV volume. The app sends it to the TV and publishes the outcome in
+        /// the state file, where UpdateVolumeRow picks it up.
+        /// </summary>
+        private void VolumeDownButton_Click(object sender, RoutedEventArgs e)
+        {
+            SendVolumeStep(VolumeDownEventName);
+        }
+
+        private void VolumeUpButton_Click(object sender, RoutedEventArgs e)
+        {
+            SendVolumeStep(VolumeUpEventName);
+        }
+
+        private void SendVolumeStep(string eventName)
+        {
+            long now = _clock.ElapsedMilliseconds;
+            if (now - _lastStepMs > HoldGapMs)
+            {
+                _stepsThisHold = 0;
+            }
+            _lastStepMs = now;
+            if (++_stepsThisHold > MaxStepsPerHold)
+            {
+                return;   // Held for too long: let go and press again to continue.
+            }
+            SendVolume(eventName);
+        }
+
+        private void MuteButton_Click(object sender, RoutedEventArgs e)
+        {
+            SendVolume(MuteEventName);
+        }
+
+        private void SendVolume(string eventName)
+        {
+            int error;
+            if (!Signal(eventName, out error))
+            {
+                ShowError(T("Can't control the TV: CouchSwitch must be running.",
+                            "无法控制电视：CouchSwitch 需要处于运行状态。"));
+                return;
+            }
+            if (error != 0)
+            {
+                ShowError(T("Could not send the request (error ", "发送失败（错误 ") + error + T(").", "）。"));
+                return;
+            }
+
+            // Look for the result more often for the next few seconds.
+            _fastTicksLeft = FastPollTicks;
+            _timer.Interval = TimeSpan.FromMilliseconds(FastPollMs);
         }
 
         /// <summary>

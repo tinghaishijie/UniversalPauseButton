@@ -131,12 +131,34 @@ The app publishes two more lines in `state.dat` for it: line 3 is `tv` or `monit
 screen in use, so the button can offer the other one) and line 4 is `1` while a switch is
 still running. With an app older than 1.3 those lines are missing and the button is disabled.
 
+## TV volume row
+
+The third row sets the volume of the TV: volume down, mute, volume up. Each press signals
+one of three more named events (`Global\CouchSwitchVolumeDown`, `Global\CouchSwitchVolumeUp`,
+`Global\CouchSwitchMute`; see `Main.h`), and the main app sends the request to the TV over
+the network, the same way `--tv-volume-up`, `--tv-volume-down` and `--tv-mute` do. The app
+sends one request at a time, so presses that arrive faster than the TV answers are queued
+(at most 10) and a press in the other direction cancels a queued one.
+
+Volume down and up repeat while held. One hold sends at most 20 steps, so that the volume
+cannot run away if the release is lost; let go and press again to continue.
+
+The app publishes two more lines in `state.dat` for the row. Line 5 is `1` when a TV is
+set up; otherwise, or with an app that does not write the line, the row is disabled.
+Line 6 is the outcome of the last volume request, as five numbers: a counter that tells a
+new result from the one already shown, `0` for a volume step or `1` for mute, the result
+(`0` is success, `-1` the TV could not be reached, `-3` the TV is off, `403` it rejected
+the key), then the
+TV's volume and whether it is muted (`-1` each when the TV does not say, as with a
+soundbar). The widget shows a new result in its status line for a few seconds.
+
 ## Looks
 
 The widget is matched against Game Bar's own widgets as measured on Game Bar 7.326 in
 compact mode with the dark theme: 464 wide, panel colour `#25282C`, 24px side margins,
 full-width 48px buttons with a centred icon and label, 6px corners, 18px text and a
-`#3E434B` fill with a `#6B7584` outline. It takes its theme and background opacity from
+`#3E434B` fill with a `#6B7584` outline. The volume row is three such buttons side by
+side, 8px apart, the middle one twice as wide. It takes its theme and background opacity from
 Game Bar (`RequestedTheme`, `RequestedOpacity`); the light theme colours mirror the dark
 ones and have not been compared against Game Bar. While something is paused the first
 row is drawn inverted (light with dark text), like a Game Bar control that is "on". On a
@@ -144,7 +166,8 @@ Chinese system the texts are shown in Chinese.
 
 ## Controller focus
 
-Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
+Moving down from the second row lands on the middle button of the volume row; left and
+right move along that row. Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
 focus and then forwards the key press that caused the move (2 to 6 ms later), which
 used to carry the focus on to the second row; the widget drops that one key press.
 

@@ -29,6 +29,16 @@
                     <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
                     <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFD2D5DA" />
                     <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FF7A7E85" />
+                    <!-- The same for the volume row's repeat buttons. -->
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#FF4A505A" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#FF343940" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#FF2E3237" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushPointerOver" Color="#FF8A94A4" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushPressed" Color="#FF6B7584" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#FF3E434B" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundPressed" Color="#FFD2D5DA" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#FF7A7E85" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="RowFill" Color="#FFFFFFFF" />
@@ -46,10 +56,20 @@
                     <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FF1A1B1E" />
                     <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FF3E434B" />
                     <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FF9AA0A9" />
+                    <!-- The same for the volume row's repeat buttons. -->
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundPointerOver" Color="#FFF7F8FA" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundPressed" Color="#FFE4E7EB" />
+                    <SolidColorBrush x:Key="RepeatButtonBackgroundDisabled" Color="#FFE9EBEE" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushPointerOver" Color="#FF8A94A4" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushPressed" Color="#FFB4BAC4" />
+                    <SolidColorBrush x:Key="RepeatButtonBorderBrushDisabled" Color="#FFD5D9DF" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundPointerOver" Color="#FF1A1B1E" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundPressed" Color="#FF3E434B" />
+                    <SolidColorBrush x:Key="RepeatButtonForegroundDisabled" Color="#FF9AA0A9" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
-            <Style x:Key="RowButton" TargetType="Button">
+            <Style x:Key="RowButtonBase" TargetType="ButtonBase">
                 <Setter Property="HorizontalAlignment" Value="Stretch" />
                 <Setter Property="HorizontalContentAlignment" Value="Center" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -62,6 +82,13 @@
                 <Setter Property="BorderBrush" Value="{ThemeResource RowStroke}" />
                 <Setter Property="IsTabStop" Value="True" />
                 <Setter Property="UseSystemFocusVisuals" Value="True" />
+            </Style>
+            <Style x:Key="RowButton" TargetType="Button" BasedOn="{StaticResource RowButtonBase}" />
+            <!-- Volume down and up: repeats while held, and narrow, so less padding. -->
+            <Style x:Key="RowRepeatButton" TargetType="RepeatButton" BasedOn="{StaticResource RowButtonBase}">
+                <Setter Property="Padding" Value="8,0,8,0" />
+                <Setter Property="Delay" Value="500" />
+                <Setter Property="Interval" Value="150" />
             </Style>
 
             <Style x:Key="RowIcon" TargetType="FontIcon">
@@ -78,6 +105,7 @@
 
         <Grid Padding="24,8,24,20" RowSpacing="16" XYFocusKeyboardNavigation="Enabled">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -99,8 +127,36 @@
                 </StackPanel>
             </Button>
 
+            <!-- The TV's volume: down, mute, up. The app sends each press to the TV over the
+                 network, so this works whatever Windows itself is playing through. -->
+            <Grid Grid.Row="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <RepeatButton x:Name="VolumeDownButton" Grid.Column="0" Style="{StaticResource RowRepeatButton}" Click="VolumeDownButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Style="{StaticResource RowIcon}" Glyph="&#xE993;" />
+                        <TextBlock Text="&#x2212;" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RepeatButton>
+                <Button x:Name="MuteButton" Grid.Column="1" Style="{StaticResource RowButton}" Padding="8,0,8,0" Click="MuteButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <FontIcon Style="{StaticResource RowIcon}" Glyph="&#xE74F;" />
+                        <TextBlock x:Name="MuteText" Text="Mute TV" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+                <RepeatButton x:Name="VolumeUpButton" Grid.Column="2" Style="{StaticResource RowRepeatButton}" Click="VolumeUpButton_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Style="{StaticResource RowIcon}" Glyph="&#xE995;" />
+                        <TextBlock Text="+" VerticalAlignment="Center" />
+                    </StackPanel>
+                </RepeatButton>
+            </Grid>
+
             <TextBlock x:Name="StatusText"
-                       Grid.Row="2"
+                       Grid.Row="3"
                        FontSize="15"
                        Foreground="{ThemeResource SecondaryText}"
                        TextWrapping="Wrap"
