@@ -22,6 +22,7 @@
 // "TV and display" entry points.
 #define IDC_TV_SETTINGS 228
 #define IDC_STEAM_SELECT 229
+#define IDC_STEAM_XBOX 230
 #define IDM_SWITCH_DISPLAY 303
 #define IDM_TV_ON 304
 #define IDM_TV_OFF 305

@@ -73,6 +73,7 @@ typedef struct _CONFIG
 	u32 WidgetPause;
 	u32 Autostart;
 	u32 SteamSelectKeys;   // The controller's View ("Select") button opens Steam's Big Picture menus. See SteamKeys.h.
+	u32 SteamHideXboxButton;   // Steam does not see the Xbox button, which then only opens Game Bar. See SteamKeys.h.
 	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
 	TV_CONFIG Tv;
 } CONFIG;

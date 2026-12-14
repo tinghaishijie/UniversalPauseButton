@@ -81,6 +81,11 @@ public static class SettingsTestWindow {
 
 $configPath = 'Software\CouchSwitch'
 $runPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
+# The Xbox button setting writes a user environment variable. Send it to a throwaway key
+# so the real environment (and the real Steam) is not affected by the test.
+$envPath = 'Software\CouchSwitchTest\Environment'
+$env:COUCHSWITCH_ENV_KEY = $envPath
+[Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
 $configKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($configPath)
 $hadConfigKey = $null -ne $configKey
 $backup = @{}
@@ -151,6 +156,13 @@ function Dismiss-Message([IntPtr]$Window) {
 function Read-Config {
     Get-ItemProperty 'HKCU:\Software\CouchSwitch'
 }
+function Read-Mapping {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($envPath)
+    if (-not $key) { return $null }
+    $value = $key.GetValue('SDL_GAMECONTROLLERCONFIG')
+    $key.Dispose()
+    return $value
+}
 function Close-App {
     if ($script:app -and -not $script:app.HasExited) {
         $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
@@ -202,6 +214,7 @@ try {
     Apply
     $expected = @{
         Debug=1; TrayIcon=0; PauseOnSleep=0; WidgetPause=0; Autostart=1; SteamSelectKeys=0
+        SteamHideXboxButton=0
         PauseKey=0x79; PauseKeyModifiers=11; ProcessNameToPause='CouchSwitch.exe'
     }
     $saved = Read-Config
@@ -220,7 +233,7 @@ try {
         $widgetOpen = $true
     } catch [Threading.WaitHandleCannotBeOpenedException] {}
     Assert (-not $widgetOpen) 'Widget event still exists after disabling it'
-    Write-Output 'PASS: all 9 settings, live hotkey, widget disable, startup registration'
+    Write-Output 'PASS: all 10 settings, live hotkey, widget disable, startup registration'
 
     $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
     [void][SettingsTestWindow]::PostMessage($main, 786, [IntPtr]2, [IntPtr]::Zero)
@@ -238,6 +251,28 @@ try {
     Assert ((Read-Config).PauseKey -eq 0x79) 'Conflicting shortcut was saved'
     [SettingsTestWindow]::ReleaseHotkey()
     Write-Output 'PASS: hotkey conflict rollback'
+
+    Assert ([SettingsTestWindow]::Send((Control 230), 240, 0, 0) -eq 0) 'Xbox button setting should start off'
+    Set-Check 230 $true
+    Apply
+    $mapping = Read-Mapping
+    Assert ($mapping -and $mapping.StartsWith('xinput,*,') -and $mapping -notmatch 'guide') 'Xbox button mapping was not written'
+    Assert ((Read-Config).SteamHideXboxButton -eq 1) 'Xbox button setting was not saved'
+    Set-Check 230 $false
+    Apply
+    Assert ($null -eq (Read-Mapping)) 'Xbox button mapping was not removed'
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($envPath)
+    $key.SetValue('SDL_GAMECONTROLLERCONFIG', 'foreign,Test Pad,a:b0,')
+    $key.Dispose()
+    Set-Check 230 $true
+    Reject
+    Assert ((Read-Mapping) -eq 'foreign,Test Pad,a:b0,') 'Mappings of another program were changed'
+    Assert ((Read-Config).SteamHideXboxButton -eq 0) 'Refused Xbox button setting was saved'
+    Set-Check 230 $false
+    Apply
+    Assert ((Read-Mapping) -eq 'foreign,Test Pad,a:b0,') 'Turning the setting off touched the mappings of another program'
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
+    Write-Output 'PASS: Xbox button mapping written, removed, and mappings of another program left alone'
 
     Set-Check 211 $false
     Set-Check 214 $false
@@ -333,6 +368,8 @@ try {
 }
 finally {
     [SettingsTestWindow]::ReleaseHotkey()
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTest', $false)
+    Remove-Item Env:COUCHSWITCH_ENV_KEY -ErrorAction SilentlyContinue
     if ($app -and -not $app.HasExited) {
         try { Close-App } catch {
             Stop-Process -Id $app.Id -Force
