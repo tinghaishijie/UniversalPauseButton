@@ -11,6 +11,10 @@ BOOL SteamKeysStart(void);
 // Turns the feature on or off at run time (the thread idles while it is off).
 void SteamKeysEnable(BOOL Enabled);
 
+// Which controller slots are occupied right now, one bit per slot. Works whether or not the
+// Select-button feature is on.
+DWORD SteamKeysConnectedPads(void);
+
 // One line for the log: which controllers are visible and how the window in front
 // (and Steam's own window) would be classified. Used by --steam-check.
 void SteamKeysDescribe(wchar_t* Text, size_t TextCount);

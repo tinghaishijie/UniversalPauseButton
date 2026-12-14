@@ -74,6 +74,7 @@ typedef struct _CONFIG
 	u32 Autostart;
 	u32 SteamSelectKeys;   // The controller's View ("Select") button opens Steam's Big Picture menus. See SteamKeys.h.
 	u32 SteamHideXboxButton;   // Steam does not see the Xbox button, which then only opens Game Bar. See SteamKeys.h.
+	u32 BtControllerWake;      // A controller paired over Bluetooth may wake the PC from sleep. See BtWake.h.
 	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
 	TV_CONFIG Tv;
 } CONFIG;
@@ -108,6 +109,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode);
 void StartTvJob(int Kind);
 void TvHandleSuspend(void);
 void TvHandleResume(BOOL ByUser);
+void TvHandleControllerAfterWake(LONG Wake);
 void TvHandleShutdown(void);
 void OpenTvSettings(HWND Owner);
 INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam);

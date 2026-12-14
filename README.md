@@ -25,7 +25,7 @@ Other ways to toggle pause: a custom hotkey, automatically on sleep/wake, or via
 
 ## Settings
 
-The Settings window edits **all 9 options** listed below, including automatic pause on sleep/wake, Windows startup, the shortcut (key plus Ctrl/Shift/Alt/Win), target process, Game Bar integration, tray icon, and debug console. **Apply** saves immediately; **Save & close** also closes the window; **Cancel** discards edits made since the last save. No restart is required. An unavailable hotkey is reported without applying the changes.
+The Settings window edits **all 11 options** listed below, including automatic pause on sleep/wake, Windows startup, the shortcut (key plus Ctrl/Shift/Alt/Win), target process, Game Bar integration, tray icon, and debug console. **Apply** saves immediately; **Save & close** also closes the window; **Cancel** discards edits made since the last save. No restart is required, except for Bluetooth controller wake (see below). An unavailable hotkey is reported without applying the changes.
 
 Run `CouchSwitch.exe --settings` to open Settings directly. Running the executable again while it is already running also opens its existing Settings window, even with the tray icon disabled. Normal startup remains in the background.
 
@@ -49,6 +49,7 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `Autostart` | DWORD | `0` | 0–1 | Register in the per-user Run key, and in Xbox Mode's startup list, to launch at sign-in. |
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | The controller's Select button opens Steam's Big Picture menus (see below). |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | Steam does not see the Xbox button, so it only opens Game Bar (see below). |
+| `BtControllerWake` | DWORD | `0` | 0–1 | A controller paired over Bluetooth may wake the PC from sleep (see below). |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -72,7 +73,7 @@ For a PC that is used both at a desk and as a console on the TV. Windows has no 
 
 Trigger it from the Game Bar widget's second button (so it works with a controller), from the tray menu, or with `CouchSwitch.exe --switch-display`. Xbox Mode is entered and left with Win+F11, the shortcut Windows provides for it. The display settings Windows remembers for each screen (resolution, refresh rate, HDR) are restored.
 
-**The TV follows the PC.** With the TV configured, it turns off when the PC sleeps, and turns on and selects the PC's input when the PC wakes or starts. By default this only happens in **Xbox Mode with the TV as the only display**, so sleeping the PC at your desk never touches a TV someone else is watching. Whether the TV takes part is decided when the PC goes to sleep and remembered for the wake-up. Automatic pause on sleep is separate and works in both situations. On wake the TV is turned on only once a person is at the PC (keyboard, mouse or power button); a wake by the network or a timer, such as Wake-on-LAN for a stream, leaves it off.
+**The TV follows the PC.** With the TV configured, it turns off when the PC sleeps, and turns on and selects the PC's input when the PC wakes or starts. By default this only happens in **Xbox Mode with the TV as the only display**, so sleeping the PC at your desk never touches a TV someone else is watching. Whether the TV takes part is decided when the PC goes to sleep and remembered for the wake-up. Automatic pause on sleep is separate and works in both situations. On wake the TV is turned on only once a person is at the PC (keyboard, mouse or power button); a wake by the network or a timer, such as Wake-on-LAN for a stream, leaves it off. Windows does not count a controller as a person, so CouchSwitch also watches for a controller that comes on within two minutes of such a wake, and then turns the TV on as well.
 
 **Setup on the TV:** Settings → Network → Home network → IP control → Authentication: *Normal and Pre-Shared Key*, and set a key; also turn on *Remote start*, or the TV cannot be woken from standby. Then in **TV and display...** use **Find**, enter the key, the HDMI input the PC is on, and **Test connection**. The key is stored encrypted for your Windows account (DPAPI).
 
@@ -109,6 +110,20 @@ After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the n
 
 The Select button feature works with XInput controllers. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front or when Steam is not running. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
 
+## Waking the PC with a Bluetooth controller
+
+Windows lets a paired Bluetooth keyboard or mouse wake the PC from sleep, but not a game controller: the controller gets no "Allow this device to wake the computer" switch at all. Turn on **Bluetooth controllers can wake the PC from sleep** in Settings (`BtControllerWake`, off by default) to change that. Then:
+
+1. Confirm the administrator prompt. CouchSwitch adds game controllers to the list of Bluetooth device classes that Windows lets wake the PC.
+2. Restart Windows, so that the Bluetooth driver reads the list.
+3. Connect the controller, open Settings and save once more. This turns the controller's wake switch on, and the line under the option then reads *Ready*.
+
+After that, switching the controller on wakes the sleeping PC. Turning the option off takes the entry out of the list again and turns the switch off.
+
+This is for controllers on classic Bluetooth (it was worked out with a Flydigi Vader 3 in its Bluetooth mode, which Windows sees as an Xbox Wireless Controller); Bluetooth LE controllers have the switch already. The Bluetooth adapter has to be able to wake the PC, and the firmware has to keep USB powered during sleep. A controller on its own 2.4 GHz receiver is a different matter: such a receiver typically leaves the USB bus while the controller is off and cannot wake anything.
+
+The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters`. Windows does not document it; a Windows update may stop honouring it, and pairing the controller again can reset its wake switch. CouchSwitch notes in its log at startup when the option is on but no controller can wake the PC. `CouchSwitch.exe --bt-wake-status` logs the current state.
+
 ---
 
 # 中文使用说明
@@ -137,7 +152,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 ## 设置页面
 
-设置窗口覆盖下表中的 **全部 9 项设置**，包括睡眠/唤醒时自动暂停和恢复、开机登录启动、快捷键（按键及 Ctrl/Shift/Alt/Win）、指定进程、Game Bar 集成、托盘图标和调试控制台。点击 **Apply（应用）** 立即保存生效；**Save & close（保存并关闭）** 同时关闭窗口；**Cancel（取消）** 放弃上次保存后的修改。无需重启；热键已被占用时，会提示错误且不应用修改。
+设置窗口覆盖下表中的 **全部 11 项设置**，包括睡眠/唤醒时自动暂停和恢复、开机登录启动、快捷键（按键及 Ctrl/Shift/Alt/Win）、指定进程、Game Bar 集成、托盘图标和调试控制台。点击 **Apply（应用）** 立即保存生效；**Save & close（保存并关闭）** 同时关闭窗口；**Cancel（取消）** 放弃上次保存后的修改。除蓝牙手柄唤醒（见下文）外无需重启；热键已被占用时，会提示错误且不应用修改。
 
 运行 `CouchSwitch.exe --settings` 可以直接打开设置。程序已运行时，再次运行 exe 会打开已有实例的设置窗口，即使关闭了托盘图标也可以找回设置。普通启动仍为后台运行。
 
@@ -159,6 +174,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `Autostart` | DWORD | `0` | 0–1 | 写入当前用户的 Run 键和 Xbox 模式的启动列表，登录时自动启动。 |
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | 用手柄的 Select 键打开 Steam 大屏幕模式的菜单（见下文）。 |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | 让 Steam 读不到 Xbox 键，Xbox 键只打开 Game Bar（见下文）。 |
+| `BtControllerWake` | DWORD | `0` | 0–1 | 允许用蓝牙配对的手柄把电脑从睡眠中唤醒（见下文）。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
@@ -179,7 +195,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 可以从 Game Bar 小组件的第二个按钮触发（手柄可操作），也可以用托盘菜单，或运行 `CouchSwitch.exe --switch-display`。进出 Xbox 模式用的是 Windows 提供的快捷键 Win+F11。每块屏幕上 Windows 记住的显示设置（分辨率、刷新率、HDR）会被恢复。
 
-**电视跟随电脑。** 配置好电视后，电脑睡眠时关电视，唤醒或开机时开电视并切到电脑的输入。默认只在 **Xbox 模式且电视是唯一显示器**时才这样做，所以在书桌前让电脑睡眠不会影响别人正在看的电视。是否联动在电脑进入睡眠那一刻判断，并记到唤醒时使用。睡眠时自动暂停是独立的功能，两种情况下都生效。唤醒时只有确认有人在电脑前（键盘、鼠标或电源键）才开电视；由网络或定时器唤醒（例如为串流做的网络唤醒）不会开电视。
+**电视跟随电脑。** 配置好电视后，电脑睡眠时关电视，唤醒或开机时开电视并切到电脑的输入。默认只在 **Xbox 模式且电视是唯一显示器**时才这样做，所以在书桌前让电脑睡眠不会影响别人正在看的电视。是否联动在电脑进入睡眠那一刻判断，并记到唤醒时使用。睡眠时自动暂停是独立的功能，两种情况下都生效。唤醒时只有确认有人在电脑前（键盘、鼠标或电源键）才开电视；由网络或定时器唤醒（例如为串流做的网络唤醒）不会开电视。Windows 不把手柄算作“有人”，所以这类唤醒之后的两分钟内如果有手柄开机连上，CouchSwitch 也会开电视。
 
 **电视上的设置：** 设置 → 网络 → 家庭网络 → IP 控制 → 认证选“普通和预共享密钥”并设一个密钥；同时打开“远程启动”，否则电视待机后叫不醒。然后在 **TV and display...** 里点 **Find**，填密钥和电脑所接的 HDMI 口，点 **Test connection**。密钥用 Windows 的 DPAPI 按当前账户加密保存。
 
@@ -214,3 +230,17 @@ Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或�
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
 Select 键功能支持 XInput 手柄。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台或 Steam 没有运行时不发送任何按键。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
+
+## 用蓝牙手柄唤醒电脑
+
+Windows 允许已配对的蓝牙键盘和鼠标把电脑从睡眠中唤醒，但手柄不行：手柄连“允许此设备唤醒计算机”这个开关都没有。在 Settings 里打开 **Bluetooth controllers can wake the PC from sleep**（`BtControllerWake`，默认关闭）可以改变这一点。步骤：
+
+1. 确认管理员权限提示。CouchSwitch 会把手柄加进 Windows 允许唤醒电脑的蓝牙设备类别名单。
+2. 重启 Windows，让蓝牙驱动读到新名单。
+3. 连上手柄，打开 Settings 再保存一次。这一步打开手柄的唤醒开关，选项下面那行会显示 *Ready*。
+
+之后给手柄开机就能唤醒睡眠中的电脑。关闭该选项会把名单里的这一项去掉，并关掉唤醒开关。
+
+这只针对经典蓝牙的手柄（是用飞智黑武士 3 的蓝牙模式摸索出来的，Windows 把它认成 Xbox Wireless Controller）；蓝牙 LE 手柄本来就有唤醒开关。蓝牙适配器本身要能唤醒电脑，主板固件也要在睡眠时保持 USB 供电。用自带 2.4G 接收器连接的手柄是另一回事：这类接收器在手柄关机时通常会从 USB 上断开，什么也唤不醒。
+
+名单是注册表 `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters` 下的 `WaitWake Capable COD Masks` 值。微软没有公开说明它；Windows 更新后它可能失效，重新配对手柄也可能把唤醒开关复位。选项开着但没有手柄能唤醒电脑时，CouchSwitch 启动时会在日志里记一行。`CouchSwitch.exe --bt-wake-status` 会在日志里记录当前状态。

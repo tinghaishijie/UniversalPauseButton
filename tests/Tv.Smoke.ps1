@@ -227,6 +227,27 @@ try {
     Check 'the log explains why the TV was left alone' ((Get-Content $Log -Raw) -match 'PC sleep: leaving the TV alone')
 
     ''
+    'A controller that comes on after a wake without a person (the controller is simulated):'
+    $wakePad = "$Dir\wakepad.txt"
+    $env:COUCHSWITCH_FAKE_PAD = $wakePad
+    Control 'power=1'
+    StartApp '1'
+    Power $Suspend
+    Power $ResumeAutomatic
+    Start-Sleep -Seconds 2
+    Check 'the TV stays off while no controller is on' (-not (State).power)
+    Set-Content -Path $wakePad -Value '0000'
+    Check 'a controller coming on turns the TV on and selects HDMI 3' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 10)
+    Check 'the log says why' ((Get-Content $Log -Raw) -match 'A controller came on after the wake')
+    Power $Suspend
+    Power $ResumeAutomatic
+    Start-Sleep -Seconds 3
+    Check 'a controller that was on all along does not count as a person' (-not (State).power)
+    StopApp
+    Remove-Item $wakePad -ErrorAction SilentlyContinue
+    $env:COUCHSWITCH_FAKE_PAD = $null
+
+    ''
     'PC start (the app behaves as if the PC had just booted):'
     SetValue TvOnAtStartup 1
     Control 'power=0'
