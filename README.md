@@ -109,7 +109,7 @@ Steam still reads the Xbox button itself and opens its own menu or overlay on to
 
 After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the next controller press. To turn that off, open `steam://devmode/enable`, then in Steam go to Settings → Developer → Steam Input and switch off *Keyboard Glyphs*.
 
-The Select button feature works with XInput controllers. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front or when Steam is not running. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
+The Select button feature works with XInput controllers. In Xbox Mode Windows shows a background program a controller with every button released, so the button is read from the controller's Raw Input reports as well as through XInput. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front or when Steam is not running. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
 
 ## Entering Xbox Mode without the restart prompt
 
@@ -237,7 +237,7 @@ Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或�
 
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
-Select 键功能支持 XInput 手柄。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台或 Steam 没有运行时不发送任何按键。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
+Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台程序的手柄状态里所有按键都是松开的，所以除了 XInput，程序还会从手柄的 Raw Input 报告里读这个键。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台或 Steam 没有运行时不发送任何按键。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
 
 ## 进入 Xbox 模式时不弹重启提示
 

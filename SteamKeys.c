@@ -12,9 +12,10 @@
 //     anything else in front (a game):                         long press -> Ctrl+1
 //
 // A short press in a game is left alone, because games use that button themselves.
-// The button is read by polling XInput from a background thread; that works while
-// Steam or a game is in front, which is exactly when it is needed. The press cannot be
-// hidden from the game, so a long press also reaches it.
+// The button is read from a background thread, in two ways at once: by polling XInput,
+// and from the controller's Raw Input reports. XInput alone is not enough: in Xbox Mode
+// Windows hands a background program a controller with every button released (see "Raw
+// Input" below). The press cannot be hidden from the game, so a long press also reaches it.
 
 #ifndef UNICODE
 #define UNICODE
@@ -26,11 +27,18 @@
 #include <Windows.h>
 #include <Xinput.h>
 #include <TlHelp32.h>
+#pragma warning(push)
+#pragma warning(disable: 4191)   // A function pointer cast inside hidpi.h.
+#include <hidsdi.h>
+#include <hidpi.h>
+#pragma warning(pop)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "SteamKeys.h"
 #include "Tv.h"
+
+#pragma comment(lib, "hid.lib")
 
 #define LONG_PRESS_MS      500    // Held at least this long: a long press.
 #define MIN_PRESS_MS        20    // Shorter than this is contact bounce, not a press.
@@ -345,6 +353,362 @@ static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld)
 	return(Any);
 }
 
+// ---- reading the controller: Raw Input ---------------------------------------
+// In Xbox Mode Windows gives a controller's buttons only to the program in front. A
+// background program still finds the controller through XInput (and GameInput), and data
+// keeps arriving, but every button reads as released. Raw Input, registered as a
+// background listener, still delivers the controller's own HID reports there, so those are
+// read as well and the two sources are combined.
+//
+// Only XInput-type controllers are taken, as with XInput itself. Their HID interface has
+// "IG_" in its device name; on it button 7 is Back / View and the d-pad is a hat switch.
+// Xbox 360-type devices report both triggers as one Z axis that rests in the middle. Other
+// layouts are not guessed at: there a trigger held together with Select goes unnoticed.
+//
+// A controller sends up to a thousand reports a second. Taking each one as a window message
+// costs a few percent of a processor core, so the reports are left to queue up and are
+// collected once per poll; of each batch only the newest report per controller is decoded.
+
+typedef unsigned __int64 QWORD;     // NEXTRAWINPUTBLOCK needs it; the headers leave it out.
+
+#define RAW_MAX_PADS          8
+#define RAW_BACK_BUTTON       7     // HID button number of Back / View
+#define RAW_TRIGGER_PERCENT  15     // The Z axis this far from its middle: a trigger is held.
+
+typedef struct _RAW_PAD
+{
+	HANDLE Device;
+	PHIDP_PREPARSED_DATA Preparsed;   // NULL: not an XInput-type controller, ignored.
+	BOOL Back;
+	BOOL Others;                      // Another button, the d-pad or a trigger.
+	BOOL HasHat;
+	BOOL HasCombinedTriggers;
+	LONG HatMin, HatMax;
+	LONG ZMin, ZMax;
+} RAW_PAD;
+
+static HWND gRawWindow = NULL;        // Owned by the thread that listens.
+static BOOL gRawListening = FALSE;
+static BOOL gRawUnavailable = FALSE;
+static RAW_PAD gRawPads[RAW_MAX_PADS];
+static int gRawPadCount = 0;
+
+// Some descriptors store an unsigned range in a signed field, e.g. 0..65535 as 0..-1.
+static void RawValueRange(const HIDP_VALUE_CAPS* Caps, LONG* Min, LONG* Max)
+{
+	*Min = Caps->LogicalMin;
+	*Max = Caps->LogicalMax;
+	if (*Max <= *Min)
+	{
+		*Min = 0;
+		*Max = (Caps->BitSize >= 31) ? MAXLONG : ((1L << Caps->BitSize) - 1);
+	}
+}
+
+static BOOL RawCapsCover(const HIDP_VALUE_CAPS* Caps, USAGE Usage)
+{
+	if (Caps->UsagePage != HID_USAGE_PAGE_GENERIC)
+	{
+		return(FALSE);
+	}
+	return(Caps->IsRange ? (Usage >= Caps->Range.UsageMin && Usage <= Caps->Range.UsageMax)
+		: (Usage == Caps->NotRange.Usage));
+}
+
+// Looks at a device the first time a report from it arrives.
+static void RawDescribePad(RAW_PAD* Pad)
+{
+	wchar_t Name[512] = L"";
+	UINT NameCount = _countof(Name);
+	UINT Size = 0;
+	HIDP_CAPS Caps;
+	HIDP_VALUE_CAPS Values[32];
+	USHORT ValueCount = _countof(Values);
+	BOOL HasRz = FALSE;
+	BOOL HasZ = FALSE;
+
+	if (GetRawInputDeviceInfoW(Pad->Device, RIDI_DEVICENAME, Name, &NameCount) == (UINT)-1)
+	{
+		return;
+	}
+	Name[_countof(Name) - 1] = L'\0';
+	_wcsupr_s(Name, _countof(Name));
+	if (wcsstr(Name, L"IG_") == NULL)
+	{
+		return;   // Not an XInput-type controller: its button numbers mean something else.
+	}
+	if (GetRawInputDeviceInfoW(Pad->Device, RIDI_PREPARSEDDATA, NULL, &Size) != 0 || Size == 0)
+	{
+		return;
+	}
+	PHIDP_PREPARSED_DATA Preparsed = (PHIDP_PREPARSED_DATA)malloc(Size);
+	if (Preparsed == NULL)
+	{
+		return;
+	}
+	if (GetRawInputDeviceInfoW(Pad->Device, RIDI_PREPARSEDDATA, Preparsed, &Size) == (UINT)-1 ||
+		HidP_GetCaps(Preparsed, &Caps) != HIDP_STATUS_SUCCESS)
+	{
+		free(Preparsed);
+		return;
+	}
+	if (Caps.NumberInputValueCaps > 0)
+	{
+		NTSTATUS Status = HidP_GetValueCaps(HidP_Input, Values, &ValueCount, Preparsed);
+		if (Status != HIDP_STATUS_SUCCESS && Status != HIDP_STATUS_BUFFER_TOO_SMALL)
+		{
+			ValueCount = 0;
+		}
+		if (ValueCount > _countof(Values))
+		{
+			ValueCount = _countof(Values);
+		}
+		for (USHORT i = 0; i < ValueCount; i++)
+		{
+			if (RawCapsCover(&Values[i], HID_USAGE_GENERIC_HATSWITCH))
+			{
+				Pad->HasHat = TRUE;
+				RawValueRange(&Values[i], &Pad->HatMin, &Pad->HatMax);
+			}
+			if (RawCapsCover(&Values[i], HID_USAGE_GENERIC_Z))
+			{
+				HasZ = TRUE;
+				RawValueRange(&Values[i], &Pad->ZMin, &Pad->ZMax);
+			}
+			if (RawCapsCover(&Values[i], HID_USAGE_GENERIC_RZ))
+			{
+				HasRz = TRUE;
+			}
+		}
+	}
+	Pad->HasCombinedTriggers = HasZ && !HasRz;
+	Pad->Preparsed = Preparsed;
+}
+
+static RAW_PAD* RawFindPad(HANDLE Device)
+{
+	for (int i = 0; i < gRawPadCount; i++)
+	{
+		if (gRawPads[i].Device == Device)
+		{
+			return(&gRawPads[i]);
+		}
+	}
+	if (gRawPadCount == RAW_MAX_PADS)
+	{
+		return(NULL);
+	}
+	RAW_PAD* Pad = &gRawPads[gRawPadCount++];
+	ZeroMemory(Pad, sizeof(*Pad));
+	Pad->Device = Device;
+	RawDescribePad(Pad);
+	return(Pad);
+}
+
+static void RawForgetPad(HANDLE Device)
+{
+	for (int i = 0; i < gRawPadCount; i++)
+	{
+		if (gRawPads[i].Device == Device)
+		{
+			free(gRawPads[i].Preparsed);
+			gRawPads[i] = gRawPads[--gRawPadCount];
+			return;
+		}
+	}
+}
+
+static void RawDecode(RAW_PAD* Pad, PCHAR Report, ULONG ReportSize)
+{
+	USAGE Usages[32];
+	ULONG Count = _countof(Usages);
+	ULONG Value = 0;
+	BOOL Back = FALSE;
+	BOOL Others = FALSE;
+
+	if (HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_BUTTON, 0, Usages, &Count, Pad->Preparsed,
+		Report, ReportSize) != HIDP_STATUS_SUCCESS)
+	{
+		return;   // A report of another kind: keep what is known.
+	}
+	for (ULONG i = 0; i < Count; i++)
+	{
+		if (Usages[i] == RAW_BACK_BUTTON)
+		{
+			Back = TRUE;
+		}
+		else
+		{
+			Others = TRUE;
+		}
+	}
+	// A hat switch outside its range is at rest.
+	if (Pad->HasHat && HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, HID_USAGE_GENERIC_HATSWITCH,
+		&Value, Pad->Preparsed, Report, ReportSize) == HIDP_STATUS_SUCCESS &&
+		(LONG)Value >= Pad->HatMin && (LONG)Value <= Pad->HatMax)
+	{
+		Others = TRUE;
+	}
+	if (Pad->HasCombinedTriggers && HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, HID_USAGE_GENERIC_Z,
+		&Value, Pad->Preparsed, Report, ReportSize) == HIDP_STATUS_SUCCESS)
+	{
+		LONGLONG Range = (LONGLONG)Pad->ZMax - Pad->ZMin;
+		LONGLONG Middle = Pad->ZMin + (Range + 1) / 2;
+		LONGLONG Off = (LONGLONG)Value - Middle;
+		if (Off < 0)
+		{
+			Off = -Off;
+		}
+		if (Off * 100 > Range * RAW_TRIGGER_PERCENT)
+		{
+			Others = TRUE;
+		}
+	}
+	Pad->Back = Back;
+	Pad->Others = Others;
+}
+
+static LRESULT CALLBACK RawWindowProc(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
+{
+	if (Message == WM_INPUT_DEVICE_CHANGE && WParam == GIDC_REMOVAL)
+	{
+		// Otherwise a button held while the controller went away would stay held.
+		RawForgetPad((HANDLE)LParam);
+		return(0);
+	}
+	return(DefWindowProcW(Window, Message, WParam, LParam));
+}
+
+static BOOL RawRegister(DWORD Flags, HWND Target)
+{
+	RAWINPUTDEVICE Devices[2] = {
+		{ HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_GAMEPAD, Flags, Target },
+		{ HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_JOYSTICK, Flags, Target }
+	};
+	return(RegisterRawInputDevices(Devices, _countof(Devices), sizeof(Devices[0])));
+}
+
+// Starts listening on the calling thread, which must also be the one that calls RawPump.
+static void RawStart(void)
+{
+	wchar_t Fake[MAX_PATH];
+	if (gRawListening || gRawUnavailable)
+	{
+		return;
+	}
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		gRawUnavailable = TRUE;   // The tests' stand-in controller is the only one.
+		return;
+	}
+	if (gRawWindow == NULL)
+	{
+		WNDCLASSW Class = { 0 };
+		Class.lpfnWndProc = RawWindowProc;
+		Class.hInstance = GetModuleHandleW(NULL);
+		Class.lpszClassName = L"CouchSwitch_RawInput";
+		RegisterClassW(&Class);
+		gRawWindow = CreateWindowExW(0, Class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, Class.hInstance, NULL);
+	}
+	if (gRawWindow == NULL || !RawRegister(RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, gRawWindow))
+	{
+		TvLog(L"Raw Input is not available (error %lu); in Xbox Mode the Select button will not be seen.", GetLastError());
+		gRawUnavailable = TRUE;
+		return;
+	}
+	gRawListening = TRUE;
+}
+
+// Collects the reports that arrived since the last call.
+static void RawPump(void)
+{
+	static ULONGLONG Buffer[2048];   // 16 KB, aligned the way RAWINPUT needs.
+	MSG Message;
+
+	if (!gRawListening)
+	{
+		return;
+	}
+	for (;;)
+	{
+		PCHAR NewestReport[RAW_MAX_PADS] = { 0 };
+		ULONG NewestSize[RAW_MAX_PADS] = { 0 };
+		UINT Size = sizeof(Buffer);
+		UINT Count = GetRawInputBuffer((PRAWINPUT)Buffer, &Size, sizeof(RAWINPUTHEADER));
+		if (Count == 0 || Count == (UINT)-1)
+		{
+			break;
+		}
+		PRAWINPUT Raw = (PRAWINPUT)Buffer;
+		for (UINT i = 0; i < Count; i++, Raw = NEXTRAWINPUTBLOCK(Raw))
+		{
+			if (Raw->header.dwType != RIM_TYPEHID || Raw->data.hid.dwCount == 0 || Raw->data.hid.dwSizeHid == 0)
+			{
+				continue;
+			}
+			RAW_PAD* Pad = RawFindPad(Raw->header.hDevice);
+			if (Pad == NULL || Pad->Preparsed == NULL)
+			{
+				continue;
+			}
+			NewestReport[Pad - gRawPads] = (PCHAR)Raw->data.hid.bRawData +
+				(SIZE_T)(Raw->data.hid.dwCount - 1) * Raw->data.hid.dwSizeHid;
+			NewestSize[Pad - gRawPads] = Raw->data.hid.dwSizeHid;
+		}
+		for (int i = 0; i < gRawPadCount; i++)
+		{
+			if (NewestReport[i] != NULL)
+			{
+				RawDecode(&gRawPads[i], NewestReport[i], NewestSize[i]);
+			}
+		}
+	}
+	// Whatever else is waiting: a controller that was unplugged, mostly.
+	while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&Message);
+	}
+}
+
+static void RawStop(void)
+{
+	if (!gRawListening)
+	{
+		return;
+	}
+	RawRegister(RIDEV_REMOVE, NULL);
+	gRawListening = FALSE;
+	MSG Message;
+	while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+	{
+		DispatchMessageW(&Message);
+	}
+	for (int i = 0; i < gRawPadCount; i++)
+	{
+		free(gRawPads[i].Preparsed);
+	}
+	gRawPadCount = 0;
+}
+
+// Combines the XInput-type controllers seen through Raw Input. Returns how many there are.
+static int RawState(BOOL* Back, BOOL* Others)
+{
+	int Pads = 0;
+	*Back = FALSE;
+	*Others = FALSE;
+	for (int i = 0; i < gRawPadCount; i++)
+	{
+		if (gRawPads[i].Preparsed == NULL)
+		{
+			continue;
+		}
+		Pads++;
+		*Back = *Back || gRawPads[i].Back;
+		*Others = *Others || gRawPads[i].Others;
+	}
+	return(Pads);
+}
+
 static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 {
 	BOOL WasDown = FALSE;
@@ -357,22 +721,30 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 	{
 		WORD Buttons = 0;
 		BOOL TriggerHeld = FALSE;
+		BOOL RawBack = FALSE;
+		BOOL RawOthers = FALSE;
 
 		if (!gEnabled)
 		{
+			RawStop();
 			WasDown = FALSE;
 			Sleep(300);
 			continue;
 		}
-		if (!ReadPad(&Buttons, &TriggerHeld))
+		RawStart();
+		RawPump();
+		BOOL AnyXInput = ReadPad(&Buttons, &TriggerHeld);
+		BOOL AnyRaw = RawState(&RawBack, &RawOthers) > 0;
+		if (!AnyXInput && !AnyRaw)
 		{
 			WasDown = FALSE;
 			Sleep(250);   // No controller: nothing to watch.
 			continue;
 		}
 
-		BOOL Down = (Buttons & XINPUT_GAMEPAD_BACK) != 0;
-		BOOL Others = (Buttons & ~XINPUT_GAMEPAD_BACK) != 0 || TriggerHeld;
+		// Out of Xbox Mode both sources report the same press; in it, only Raw Input does.
+		BOOL Down = (Buttons & XINPUT_GAMEPAD_BACK) != 0 || RawBack;
+		BOOL Others = (Buttons & ~XINPUT_GAMEPAD_BACK) != 0 || TriggerHeld || RawOthers;
 		ULONGLONG Now = GetTickCount64();
 
 		if (Down && !WasDown)
@@ -596,6 +968,19 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	HWND Foreground = GetForegroundWindow();
 	DWORD ProcessId = 0;
 	int Connected = 0;
+	int RawPads = 0;
+	BOOL RawBack = FALSE;
+	BOOL RawOthers = FALSE;
+
+	if (!gStarted)
+	{
+		// A one-shot command: listen for a moment, on this thread.
+		RawStart();
+		Sleep(300);
+		RawPump();
+		RawPads = RawState(&RawBack, &RawOthers);
+		RawStop();
+	}
 
 	ResolveXInput();
 	for (DWORD i = 0; gGetState != NULL && i < XUSER_MAX_COUNT; i++)
@@ -617,10 +1002,11 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	EnumWindows(FindBigPictureProc, (LPARAM)&Find);
 
 	swprintf_s(Text, TextCount,
-		L"XInput %s; controllers in slots: %s; in front: %s (%s); a Steam Big Picture window %s; Steam %s; "
-		L"the Xbox button is %s Steam",
+		L"XInput %s; controllers in slots: %s; controllers seen through Raw Input: %d%s%s; in front: %s (%s); "
+		L"a Steam Big Picture window %s; Steam %s; the Xbox button is %s Steam",
 		gGetState != NULL ? L"available" : L"missing",
 		Connected ? Pads : L"none",
+		RawPads, RawBack ? L" (Select held)" : L"", RawOthers ? L" (another button, the d-pad or a trigger held)" : L"",
 		Front, Kinds[ClassifyWindow(Foreground)],
 		Find.Window != NULL ? L"was found and recognised" : L"was not found",
 		SteamIsRunning() ? L"is running" : L"is not running",
