@@ -1,6 +1,6 @@
 // Main.c
-// UniversalPauseButton
-// Joseph Ryan Ries, 2015-2023
+// CouchSwitch
+// Based on UniversalPauseButton by Joseph Ryan Ries, 2015-2023
 // ryanries09@gmail.com
 // https://github.com/ryanries/UniversalPauseButton/
 
@@ -12,26 +12,26 @@
 #endif
 
 #define WM_TRAYICON (WM_USER + 1)
-#define IDT_CURSOR_IDLE_TIMER 2001
-// Posted by the low-level mouse hook to ask the main thread to restore the cursor.
-// The restore itself (SPI_SETCURSORS broadcast) is too slow to run inside a
-// WH_MOUSE_LL callback without risking the low-level-hook timeout, which would
-// make the hook miss later moves and leave the pointer stuck hidden.
-#define WM_APP_SHOW_CURSOR (WM_APP + 1)
-
-#define OEMRESOURCE   // Required for the OCR_* system cursor id constants.
 
 #include <Windows.h>
 #include <stdio.h>
 #include <TlHelp32.h>
 #include <sddl.h>
 #include <shlobj.h>
+#include <shlwapi.h>
+#include <stddef.h>
 #include "Main.h"
 #include "resource.h"
+#include "Settings.h"
+#include "SteamKeys.h"
 
-#ifndef OCR_HELP
-#define OCR_HELP 32651
-#endif
+#pragma comment(lib, "shlwapi.lib")
+
+static void TvLogToDebugConsole(const wchar_t* Line);
+static u32 WriteRegistrySettings(const CONFIG* Config);
+static BOOL ReadSettingsNumber(HWND Window, int Control, u32 Minimum, u32 Maximum, u32* Value);
+
+#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 CONFIG gConfig;
 HANDLE gDbgConsole = INVALID_HANDLE_VALUE;
@@ -46,45 +46,85 @@ HANDLE gPauseSignalEvent = NULL;
 HWINEVENTHOOK gForegroundHook = NULL;
 wchar_t gPausedProcessName[128];
 
-// Idle cursor-hiding state.
-HHOOK gMouseHook = NULL;
-HCURSOR gBlankCursor = NULL;
-BOOL gIsCursorHidden = FALSE;
-HWND gMainWindow = NULL;           // Target for the mouse hook's deferred show-cursor post.
-BOOL gShowCursorPending = FALSE;   // A WM_APP_SHOW_CURSOR is already queued; don't flood.
-u32 gLastRealMoveTick = 0;
-POINT gLastMousePos = { 0 };
-BOOL gHaveLastMousePos = FALSE;
+HWND gMainWindow = NULL;           // Hidden window that receives tray, power and widget messages.
+HWND gSettingsWindow = NULL;
+BOOL gTrayIconVisible = FALSE;
+BOOL gTrayMenuVisible = FALSE;
+int gHotkeyId = 1;
+BOOL gHotkeyRegistered = FALSE;
 
-// The complete set of system cursors we override when hiding, so the pointer stays
-// invisible over any control. SetSystemCursor(SPI_SETCURSORS) restores them.
-static const DWORD gOcrIds[] = {
-	OCR_NORMAL, OCR_IBEAM, OCR_WAIT, OCR_CROSS, OCR_UP,
-	OCR_SIZENWSE, OCR_SIZENESW, OCR_SIZEWE, OCR_SIZENS, OCR_SIZEALL,
-	OCR_NO, OCR_HAND, OCR_APPSTARTING, OCR_HELP
+// TV integration state. The TV is driven from short-lived worker threads (TV_JOB_*)
+// so that slow network calls never stall this thread's message loop and mouse hook.
+#define WM_APP_TV_STATE (WM_APP + 3)   // A worker finished: republish the widget state.
+enum
+{
+	TV_JOB_ON,              // Tray menu: TV on + select input.
+	TV_JOB_OFF,             // Tray menu: TV off.
+	TV_JOB_ON_AFTER_WAKE,   // The PC resumed from sleep.
+	TV_JOB_ON_AFTER_BOOT,   // The PC just booted.
+	TV_JOB_SWITCH_TOGGLE,   // Monitor <-> TV, whichever is not in use now.
+	TV_JOB_SWITCH_TV,
+	TV_JOB_SWITCH_MONITOR
 };
+typedef struct _TV_JOB
+{
+	int Kind;
+	TV_CONFIG Tv;           // Snapshot, so the worker never reads gConfig.
+} TV_JOB;
+HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
+BOOL gTvFollowsPc = FALSE;          // Decided at suspend: does this sleep/wake involve the TV?
+BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wake; act once.
+volatile LONG gSwitchBusy = 0;      // A monitor <-> TV switch is in progress.
 
 
 int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _In_ PWSTR CmdLine, _In_ int CmdShow)
 {	
 	UNREFERENCED_PARAMETER(PrevInstance);
-	UNREFERENCED_PARAMETER(CmdLine);
 	UNREFERENCED_PARAMETER(CmdShow);
 
 	HMODULE NtDll = NULL;
 	MSG WndMsg = { 0 };
+	// Tolerate trailing blanks: some launchers (Windows PowerShell's Start-Process, for
+	// one) append a space to the arguments.
+	size_t SettingsLength = wcslen(L"--settings");
+	BOOL ShowSettings = _wcsnicmp(CmdLine, L"--settings", SettingsLength) == 0 &&
+		wcsspn(CmdLine + SettingsLength, L" \t") == wcslen(CmdLine + SettingsLength);
 	//HHOOK KeyboardHook = NULL;
 
-	if (LoadRegistrySettings() != ERROR_SUCCESS)
+	// Commands such as --tv-off or --switch-display do their one thing and exit. They
+	// work whether or not the app is already running, so handle them before the
+	// single-instance check.
+	int OneShotExitCode = 0;
+	if (RunOneShotCommand(CmdLine, &OneShotExitCode))
 	{
-		goto Exit;
+		return(OneShotExitCode);
 	}
 
 	gMutex = CreateMutexW(NULL, FALSE, APPNAME);
 
+	if (gMutex == NULL)
+	{
+		MsgBox(L"Failed to create instance mutex! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
+		goto Exit;
+	}
 	if (GetLastError() == ERROR_ALREADY_EXISTS)
 	{
-		MsgBox(L"An instance of the program is already running.", APPNAME L" Error", MB_OK | MB_ICONERROR);
+		HWND ExistingWindow = FindWindowW(APPNAME L"_WndClass", APPNAME L"_Systray_Window");
+		if (ExistingWindow != NULL)
+		{
+			DWORD ProcessId = 0;
+			GetWindowThreadProcessId(ExistingWindow, &ProcessId);
+			AllowSetForegroundWindow(ProcessId);
+			PostMessageW(ExistingWindow, WM_APP_SETTINGS, 0, 0);
+		}
+		else
+		{
+			MsgBox(L"The app is already starting. Please try again shortly.", APPNAME, MB_OK | MB_ICONINFORMATION);
+		}
+		goto Exit;
+	}
+	if (LoadRegistrySettings() != ERROR_SUCCESS)
+	{
 		goto Exit;
 	}
 	if ((NtDll = GetModuleHandleW(L"ntdll.dll")) == NULL)
@@ -103,18 +143,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		goto Exit;
 	}
 
-	// There will be no visible window either way, but in one case, there will be a system tray icon,
-	// and in the other case there will be no icon. This is because someone requested that I make this
-	// app work even when the user has no shell (explorer.exe) or has replaced their shell with an alternative shell.
-	// The Windows system tray API obviously won't work if there is no Windows system tray. I don't know if the user's
-	// shell even has a taskbar so I'm skipping that too.
-
-	// A hidden top-level window is required to receive WM_POWERBROADCAST (sleep/wake)
-	// notifications and the cursor idle-check timer. So we create the window if the
-	// tray icon, the PauseOnSleep feature, or the idle-cursor feature is enabled. The
-	// system tray icon itself is only added when TrayIcon is enabled.
+	// Always keep a hidden receiver so settings remain accessible without a tray.
 	HWND HWnd = NULL;
-	if (gConfig.TrayIcon || gConfig.PauseOnSleep || gConfig.HideIdleCursor)
 	{
 		WNDCLASSW WndClass = { 0 };
 
@@ -150,37 +180,24 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 
 		gMainWindow = HWnd;
 
-		if (gConfig.TrayIcon)
+		if (!SetTrayIconEnabled(gConfig.TrayIcon))
 		{
-			gTrayNotifyIconData.cbSize = sizeof(NOTIFYICONDATA);
-			gTrayNotifyIconData.hWnd = HWnd;	
-			gTrayNotifyIconData.uID = 1982;
-			gTrayNotifyIconData.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-			gTrayNotifyIconData.uCallbackMessage = WM_TRAYICON;
-			wcscpy_s(gTrayNotifyIconData.szTip, _countof(gTrayNotifyIconData.szTip), APPNAME L" v" VERSION);
-			gTrayNotifyIconData.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_ICON1), IMAGE_ICON, 0, 0, 0);
-
-			if (gTrayNotifyIconData.hIcon == NULL)
-			{
-				MsgBox(L"Failed to load systray icon resource!", APPNAME L" Error", MB_OK | MB_ICONERROR);
-				goto Exit;
-			}
-
-			if (Shell_NotifyIconW(NIM_ADD, &gTrayNotifyIconData) == FALSE)
-			{
-				MsgBox(L"Failed to register systray icon!", APPNAME L" Error", MB_OK | MB_ICONERROR);
-				goto Exit;
-			}
+			MsgBox(L"Failed to register systray icon!", APPNAME L" Error", MB_OK | MB_ICONERROR);
+			goto Exit;
 		}
 	}
 
 	if (RegisterHotKey(NULL, 1, MOD_NOREPEAT | gConfig.PauseKeyModifiers, gConfig.PauseKey) == 0)
 	{
-		MsgBox(L"Failed to register hotkey! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
-		goto Exit;
+		MsgBox(L"Failed to register the pause shortcut! Error 0x%08lx\nChoose another shortcut in Settings.",
+			APPNAME L" Error", MB_OK | MB_ICONWARNING, GetLastError());
+		ShowSettings = TRUE;
 	}
-
-	DbgPrint(L"Registered hotkey 0x%x with modifiers 0x%x.", gConfig.PauseKey, gConfig.PauseKeyModifiers);
+	else
+	{
+		gHotkeyRegistered = TRUE;
+		DbgPrint(L"Registered hotkey 0x%x with modifiers 0x%x.", gConfig.PauseKey, gConfig.PauseKeyModifiers);
+	}
 
 	// The Game Bar widget can toggle pausing by signaling a shared named event. This
 	// is useful in the Xbox full-screen experience / Game Bar, where you can focus the
@@ -189,21 +206,40 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	if (gConfig.WidgetPause)
 	{
 		gPauseSignalEvent = CreatePauseSignalEvent();
+		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
 		RegisterWidgetLaunchProtocol();
 		UpdateWidgetState();
 	}
 
+	// TV actions are logged to a file; mirror them to the debug console too.
+	TvLogSink = TvLogToDebugConsole;
+	SteamKeysEnable(gConfig.SteamSelectKeys);
+	TvLog(L"%s %s started.", APPNAME, VERSION);
+
+	// Booted moments ago (rather than started by hand later): bring the TV up with the PC.
+	// COUCHSWITCH_TEST_BOOT=1 lets the tests exercise this path without rebooting.
+	wchar_t TestBoot[4];
+	BOOL JustBooted = GetTickCount64() < 5 * 60 * 1000 ||
+		GetEnvironmentVariableW(L"COUCHSWITCH_TEST_BOOT", TestBoot, _countof(TestBoot)) == 1;
+	if (TvIsConfigured(&gConfig.Tv) && gConfig.Tv.OnAtStartup && JustBooted)
+	{
+		StartTvJob(TV_JOB_ON_AFTER_BOOT);
+	}
+
 	// Add or remove this app from the per-user startup (HKCU Run) key so it launches
 	// automatically when the user signs in, according to the Autostart registry setting.
-	UpdateAutostartRegistration();
+	u32 AutostartResult = UpdateAutostartRegistration(&gConfig);
+	if (AutostartResult != ERROR_SUCCESS)
+	{
+		MsgBox(L"Failed to update Windows startup registration! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, AutostartResult);
+	}
 
 	u32 LastWidgetCheckTick = 0;
 
 	// Track foreground changes via an event hook instead of polling GetForegroundWindow()
 	// every tick, so the main loop can block instead of busy-spinning. The callback runs
 	// out-of-context on this thread while it pumps messages (no injected DLL / extra thread).
-	// It is also used by the idle-cursor feature to re-hide the pointer on app switches.
-	if (gConfig.PauseOnSleep || (gConfig.HideIdleCursor && gConfig.HideCursorOnAppSwitch))
+	// Keep foreground tracking ready when these settings are enabled at runtime.
 	{
 		gForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
 			NULL, ForegroundChangeProc, 0, 0,
@@ -234,25 +270,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 	}
 
-	// Idle-cursor feature: install a global low-level mouse hook and start the idle
-	// timer. The hook shows the pointer only on genuine movement (physical or
-	// gamepad-driven); the timer re-hides it after CursorIdleTimeoutMs of stillness.
-	if (gConfig.HideIdleCursor)
+	if (ShowSettings)
 	{
-		gMouseHook = SetWindowsHookExW(WH_MOUSE_LL, LowLevelMouseProc, GetModuleHandleW(NULL), 0);
-		if (gMouseHook == NULL)
-		{
-				DbgPrint(L"Failed to install low-level mouse hook! Error 0x%08lx; idle-cursor disabled.", GetLastError());
-		}
-		else
-		{
-				DbgPrint(L"Idle-cursor enabled. TimeoutMs=%d MoveThreshold=%d OnAppSwitch=%d.",
-					gConfig.CursorIdleTimeoutMs, gConfig.CursorMoveThreshold, gConfig.HideCursorOnAppSwitch);
-
-				gLastRealMoveTick = GetTickCount();
-				SetTimer(HWnd, IDT_CURSOR_IDLE_TIMER, 250, NULL);
-				HideCursorNow();
-		}
+		OpenSettings();
 	}
 
 	while (gIsRunning)
@@ -262,10 +282,18 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		// Game Bar widget's pause signal, or the widget-state recheck timeout. This
 		// replaces the old Sleep(5) busy-poll so an idle app parks the CPU.
 		DWORD HandleCount = 0;
-		HANDLE WaitHandles[1];
+		DWORD PauseIndex = MAXDWORD;
+		DWORD SwitchIndex = MAXDWORD;
+		HANDLE WaitHandles[2];
 		if (gPauseSignalEvent != NULL)
 		{
+			PauseIndex = HandleCount;
 			WaitHandles[HandleCount++] = gPauseSignalEvent;
+		}
+		if (gSwitchSignalEvent != NULL)
+		{
+			SwitchIndex = HandleCount;
+			WaitHandles[HandleCount++] = gSwitchSignalEvent;
 		}
 
 		DWORD Timeout = INFINITE;
@@ -284,20 +312,35 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			// WM_POWERBROADCAST (SysTrayCallback) and the WinEvent foreground callback.
 			while (PeekMessageW(&WndMsg, NULL, 0, 0, PM_REMOVE))
 			{
-				if (WndMsg.message == WM_HOTKEY)
+				if (WndMsg.message == WM_QUIT)
+				{
+					gIsRunning = FALSE;
+					break;
+				}
+				if (WndMsg.message == WM_HOTKEY && WndMsg.wParam == (WPARAM)gHotkeyId)
 				{
 					HandlePauseKeyPress();
 				}
 
-				DispatchMessageW(&WndMsg);
+				if (gSettingsWindow == NULL || !IsDialogMessageW(gSettingsWindow, &WndMsg))
+				{
+					TranslateMessage(&WndMsg);
+					DispatchMessageW(&WndMsg);
+				}
 			}
 		}
-		else if (HandleCount == 1 && WaitResult == WAIT_OBJECT_0)
+		else if (PauseIndex != MAXDWORD && WaitResult == WAIT_OBJECT_0 + PauseIndex)
 		{
 			// The Game Bar widget signaled its pause event, so pause/un-pause works
 			// from the Game Bar UI even in the Xbox full-screen experience.
 			DbgPrint(L"Pause signal received from Game Bar widget.");
 			HandlePauseKeyPress();
+		}
+		else if (SwitchIndex != MAXDWORD && WaitResult == WAIT_OBJECT_0 + SwitchIndex)
+		{
+			// The widget's other button: move the picture between the monitor and the TV.
+			DbgPrint(L"Switch-display signal received from Game Bar widget.");
+			StartTvJob(TV_JOB_SWITCH_TOGGLE);
 		}
 		else if (WaitResult == WAIT_FAILED)
 		{
@@ -324,21 +367,16 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	}
 
 Exit:
-	if (gMouseHook != NULL)
+	if (gIsPaused)
 	{
-		UnhookWindowsHookEx(gMouseHook);
-		gMouseHook = NULL;
+		UnpausePreviouslyPausedProcess();
 	}
-
-	// Never leave the system with an invisible pointer.
-	ShowCursorNow();
-
-	if (gBlankCursor != NULL)
+	if (gSettingsWindow != NULL)
 	{
-		DestroyCursor(gBlankCursor);
-		gBlankCursor = NULL;
+		DestroyWindow(gSettingsWindow);
 	}
-
+	UnregisterHotKey(NULL, gHotkeyId);
+	SetTrayIconEnabled(FALSE);
 	if (gForegroundHook != NULL)
 	{
 		UnhookWinEvent(gForegroundHook);
@@ -356,6 +394,19 @@ Exit:
 	{
 		CloseHandle(gPauseSignalEvent);
 		gPauseSignalEvent = NULL;
+	}
+	if (gSwitchSignalEvent != NULL)
+	{
+		CloseHandle(gSwitchSignalEvent);
+		gSwitchSignalEvent = NULL;
+	}
+	if (gMainWindow != NULL)
+	{
+		DestroyWindow(gMainWindow);
+	}
+	if (gMutex != NULL)
+	{
+		CloseHandle(gMutex);
 	}
 
 	return(0);
@@ -380,15 +431,6 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 		return;
 	}
 
-	// Switching apps makes Windows reveal the pointer over the newly active window.
-	// Re-hide it at once so it doesn't linger until the idle timeout elapses.
-	if (gConfig.HideIdleCursor && gConfig.HideCursorOnAppSwitch)
-	{
-		// Backdate the idle clock so the pointer stays hidden until real movement.
-		gLastRealMoveTick = GetTickCount() - gConfig.CursorIdleTimeoutMs;
-		HideCursorNow();
-	}
-
 	if (gIsPaused)
 	{
 		return;
@@ -404,150 +446,6 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 		gLastForegroundProcessId = ForegroundProcessId;
 	}
 }
-
-// The heart of the idle-cursor feature: show the pointer only when it is really
-// moved, whether by a physical mouse or a gamepad-driven mapping. Movement is judged
-// by actual position change so the zero-delta synthetic WM_MOUSEMOVE that Windows
-// emits when you switch foreground apps can't summon the pointer.
-LRESULT CALLBACK LowLevelMouseProc(_In_ int Code, _In_ WPARAM WParam, _In_ LPARAM LParam)
-{
-	if (Code == HC_ACTION)
-	{
-		const MSLLHOOKSTRUCT* Info = (const MSLLHOOKSTRUCT*)LParam;
-		BOOL Activity = FALSE;
-
-		if (WParam == WM_MOUSEMOVE)
-		{
-			// Only count moves that change the pointer position by more than the
-			// threshold. This filters the app-switch synthetic move (zero delta) and
-			// tiny jitter, while genuine mouse/gamepad motion passes through.
-			if (gHaveLastMousePos)
-			{
-				LONG dx = Info->pt.x - gLastMousePos.x;
-				LONG dy = Info->pt.y - gLastMousePos.y;
-				if (dx < 0) dx = -dx;
-				if (dy < 0) dy = -dy;
-				if ((u32)dx > gConfig.CursorMoveThreshold || (u32)dy > gConfig.CursorMoveThreshold)
-				{
-					Activity = TRUE;
-				}
-			}
-			gLastMousePos = Info->pt;
-			gHaveLastMousePos = TRUE;
-		}
-		else if (WParam == WM_LBUTTONDOWN || WParam == WM_RBUTTONDOWN ||
-				 WParam == WM_MBUTTONDOWN || WParam == WM_XBUTTONDOWN ||
-				 WParam == WM_MOUSEWHEEL || WParam == WM_MOUSEHWHEEL)
-		{
-			// A click or scroll is always intentional activity.
-			Activity = TRUE;
-		}
-
-		if (Activity)
-		{
-			gLastRealMoveTick = GetTickCount();
-			if (gIsCursorHidden && !gShowCursorPending && gMainWindow != NULL)
-			{
-				// Defer the actual restore to the main message loop. Doing the slow
-				// SPI_SETCURSORS broadcast here could blow the low-level-hook timeout
-				// and make Windows drop later moves, stranding the cursor hidden.
-				if (PostMessageW(gMainWindow, WM_APP_SHOW_CURSOR, 0, 0))
-				{
-					gShowCursorPending = TRUE;
-				}
-			}
-		}
-	}
-
-	return(CallNextHookEx(NULL, Code, WParam, LParam));
-}
-
-// Lazily builds a single fully-transparent cursor sized to the system cursor
-// dimensions. Returns TRUE if gBlankCursor is available.
-BOOL EnsureBlankCursor(void)
-{
-	if (gBlankCursor != NULL)
-	{
-		return(TRUE);
-	}
-
-	int Width = GetSystemMetrics(SM_CXCURSOR);
-	int Height = GetSystemMetrics(SM_CYCURSOR);
-	if (Width <= 0 || Height <= 0)
-	{
-		Width = 32;
-		Height = 32;
-	}
-
-	size_t MaskBytes = ((size_t)Width * (size_t)Height) / 8;
-	BYTE* AndMask = (BYTE*)malloc(MaskBytes);
-	BYTE* XorMask = (BYTE*)malloc(MaskBytes);
-	if (AndMask == NULL || XorMask == NULL)
-	{
-		free(AndMask);
-		free(XorMask);
-		DbgPrint(L"Failed to allocate cursor masks.");
-		return(FALSE);
-	}
-
-	// AND = 0xFF, XOR = 0x00 -> the screen shows through everywhere (invisible cursor).
-	memset(AndMask, 0xFF, MaskBytes);
-	memset(XorMask, 0x00, MaskBytes);
-
-	gBlankCursor = CreateCursor(GetModuleHandleW(NULL), 0, 0, Width, Height, AndMask, XorMask);
-
-	free(AndMask);
-	free(XorMask);
-
-	if (gBlankCursor == NULL)
-	{
-		DbgPrint(L"CreateCursor failed! Error 0x%08lx", GetLastError());
-		return(FALSE);
-	}
-
-	return(TRUE);
-}
-
-// Replace every system cursor with the transparent one. SetSystemCursor takes
-// ownership of (and destroys) the handle it is given, so each call gets its own copy.
-void HideCursorNow(void)
-{
-	if (gIsCursorHidden || !gConfig.HideIdleCursor)
-	{
-		return;
-	}
-	if (!EnsureBlankCursor())
-	{
-		return;
-	}
-
-	for (u32 i = 0; i < _countof(gOcrIds); i++)
-	{
-		HCURSOR Copy = CopyCursor(gBlankCursor);
-		if (Copy != NULL)
-		{
-			SetSystemCursor(Copy, gOcrIds[i]);
-		}
-	}
-
-	gIsCursorHidden = TRUE;
-	DbgPrint(L"Cursor hidden.");
-}
-
-// Restore the user's normal system cursors by reloading them from the registry.
-void ShowCursorNow(void)
-{
-	if (!gIsCursorHidden)
-	{
-		return;
-	}
-
-	SystemParametersInfoW(SPI_SETCURSORS, 0, NULL, SPIF_SENDCHANGE);
-	gIsCursorHidden = FALSE;
-	gShowCursorPending = FALSE;
-	DbgPrint(L"Cursor shown (real movement).");
-}
-
 
 void HandlePauseKeyPress(void)
 {
@@ -685,6 +583,11 @@ BOOL IsGameBarProcessId(u32 ProcessId)
 // Suspends all threads of the given process and records it as the currently paused process.
 void PauseProcessById(u32 ProcessId)
 {
+	if (ProcessId == GetCurrentProcessId())
+	{
+		DbgPrint(L"Ignoring pause request for our own settings window.");
+		return;
+	}
 	// NtSuspendProcess only needs PROCESS_SUSPEND_RESUME. Requesting the minimum
 	// rights (instead of PROCESS_ALL_ACCESS) lets us pause processes we could not
 	// otherwise fully open, and follows least-privilege.
@@ -773,6 +676,13 @@ void HandleSystemResume(void)
 // sufficient under Mandatory Integrity Control. Returns the event handle, or NULL on failure.
 HANDLE CreatePauseSignalEvent(void)
 {
+	return(CreateWidgetSignalEvent(PAUSE_SIGNAL_EVENT_NAME));
+}
+
+// Creates one of the named events the Game Bar widget signals: the pause toggle or
+// the switch-display request. See above for why the security descriptor looks as it does.
+HANDLE CreateWidgetSignalEvent(const wchar_t* Name)
+{
 	SECURITY_ATTRIBUTES SecurityAttributes = { 0 };
 	SecurityAttributes.nLength = sizeof(SecurityAttributes);
 	SecurityAttributes.bInheritHandle = FALSE;
@@ -783,31 +693,34 @@ HANDLE CreatePauseSignalEvent(void)
 			&SecurityAttributes.lpSecurityDescriptor,
 			NULL) == FALSE)
 	{
-		DbgPrint(L"Failed to build security descriptor for pause signal event! Error 0x%08lx", GetLastError());
+		DbgPrint(L"Failed to build security descriptor for widget event '%s'! Error 0x%08lx", Name, GetLastError());
 		return(NULL);
 	}
 
 	// Auto-reset, initially non-signaled: reading it with WaitForSingleObject(..., 0)
 	// consumes a single signal so each widget button press toggles pausing exactly once.
-	HANDLE Event = CreateEventW(&SecurityAttributes, FALSE, FALSE, PAUSE_SIGNAL_EVENT_NAME);
+	HANDLE Event = CreateEventW(&SecurityAttributes, FALSE, FALSE, Name);
 	if (Event == NULL)
 	{
-		DbgPrint(L"Failed to create pause signal event! Error 0x%08lx", GetLastError());
+		DbgPrint(L"Failed to create widget event '%s'! Error 0x%08lx", Name, GetLastError());
 	}
 	else
 	{
-		DbgPrint(L"Created pause signal event '%s' for the Game Bar widget.", PAUSE_SIGNAL_EVENT_NAME);
+		DbgPrint(L"Created event '%s' for the Game Bar widget.", Name);
 	}
 
 	LocalFree(SecurityAttributes.lpSecurityDescriptor);
 	return(Event);
 }
 
-// Registers a private URI scheme (universalpausebutton:) under HKCU\Software\Classes that
+// Registers a private URI scheme (couchswitch:) under HKCU\Software\Classes that
 // points at this executable, so the Game Bar widget can relaunch the app via
 // Launcher.LaunchUriAsync when it isn't running. Registering under HKCU needs no admin.
 void RegisterWidgetLaunchProtocol(void)
 {
+	// The scheme registered under the app's former name is of no use any more.
+	RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\" LEGACY_LAUNCH_PROTOCOL);
+
 	wchar_t ExePath[MAX_PATH];
 	if (GetModuleFileNameW(NULL, ExePath, _countof(ExePath)) == 0)
 	{
@@ -822,7 +735,7 @@ void RegisterWidgetLaunchProtocol(void)
 	}
 
 	HKEY Key = NULL;
-	// HKCU\Software\Classes\universalpausebutton
+	// HKCU\Software\Classes\couchswitch
 	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\" WIDGET_LAUNCH_PROTOCOL,
 			0, NULL, 0, KEY_WRITE, NULL, &Key, NULL) == ERROR_SUCCESS)
 	{
@@ -834,7 +747,7 @@ void RegisterWidgetLaunchProtocol(void)
 		RegCloseKey(Key);
 	}
 
-	// HKCU\Software\Classes\universalpausebutton\shell\open\command
+	// HKCU\Software\Classes\couchswitch\shell\open\command
 	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\" WIDGET_LAUNCH_PROTOCOL L"\\shell\\open\\command",
 			0, NULL, 0, KEY_WRITE, NULL, &Key, NULL) == ERROR_SUCCESS)
 	{
@@ -855,59 +768,47 @@ void RegisterWidgetLaunchProtocol(void)
 // NOTE: On the Xbox full-screen experience (FSE) handheld shell, classic logon
 // autostart (Run keys, Startup folder, logon tasks) is deferred until you exit to
 // the desktop; only the FSE "launch at sign in" list starts apps at FSE login.
-void UpdateAutostartRegistration(void)
+u32 UpdateAutostartRegistration(const CONFIG* Config)
 {
 	HKEY Key = NULL;
-	if (RegOpenKeyExW(HKEY_CURRENT_USER,
+	LONG Result = RegCreateKeyExW(HKEY_CURRENT_USER,
 			L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-			0, KEY_WRITE, &Key) != ERROR_SUCCESS)
+			0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+	if (Result != ERROR_SUCCESS)
 	{
-		DbgPrint(L"Failed to open Run key for autostart! Error 0x%08lx", GetLastError());
-		return;
+		return((u32)Result);
 	}
 
-	if (gConfig.Autostart)
+	if (Config->Autostart)
 	{
 		wchar_t ExePath[MAX_PATH];
-		if (GetModuleFileNameW(NULL, ExePath, _countof(ExePath)) == 0)
+		DWORD Length = GetModuleFileNameW(NULL, ExePath, _countof(ExePath));
+		if (Length == 0 || Length >= _countof(ExePath))
 		{
-			DbgPrint(L"Failed to get module file name for autostart! Error 0x%08lx", GetLastError());
+			Result = Length == 0 ? (LONG)GetLastError() : ERROR_INSUFFICIENT_BUFFER;
 			RegCloseKey(Key);
-			return;
+			return((u32)Result);
 		}
 
 		// Quote the path in case it contains spaces.
-		wchar_t Command[MAX_PATH + 2];
-		if (swprintf_s(Command, _countof(Command), L"\"%s\"", ExePath) < 0)
-		{
-			RegCloseKey(Key);
-			return;
-		}
-
-		if (RegSetValueExW(Key, APPNAME, 0, REG_SZ, (const BYTE*)Command,
-				(DWORD)((wcslen(Command) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS)
-		{
-			DbgPrint(L"Autostart enabled -> %s", Command);
-		}
-		else
-		{
-			DbgPrint(L"Failed to write autostart Run value! Error 0x%08lx", GetLastError());
-		}
+		wchar_t Command[MAX_PATH + 16];
+		swprintf_s(Command, _countof(Command), L"\"%s\" --background", ExePath);
+		Result = RegSetValueExW(Key, APPNAME, 0, REG_SZ, (const BYTE*)Command,
+			(DWORD)((wcslen(Command) + 1) * sizeof(wchar_t)));
 	}
 	else
 	{
-		LONG DeleteResult = RegDeleteValueW(Key, APPNAME);
-		if (DeleteResult == ERROR_SUCCESS)
+		Result = RegDeleteValueW(Key, APPNAME);
+		if (Result == ERROR_FILE_NOT_FOUND)
 		{
-			DbgPrint(L"Autostart disabled; removed Run value.");
-		}
-		else if (DeleteResult != ERROR_FILE_NOT_FOUND)
-		{
-			DbgPrint(L"Failed to remove autostart Run value! Error 0x%08lx", DeleteResult);
+			Result = ERROR_SUCCESS;
 		}
 	}
 
+	// Drop the startup entry left by the app's former name; it points at an exe that is gone.
+	RegDeleteValueW(Key, LEGACY_APPNAME);
 	RegCloseKey(Key);
+	return((u32)Result);
 }
 
 // Resolves the Game Bar widget package's LocalState folder (which has a publisher-hash
@@ -984,9 +885,12 @@ void UpdateWidgetState(void)
 		return;
 	}
 
-	wchar_t Contents[160];
-	int Length = swprintf_s(Contents, _countof(Contents), L"%d\n%s",
-		gIsPaused ? 1 : 0, gIsPaused ? gPausedProcessName : L"");
+	// Line 3 tells the widget which screen is in use ("tv" or "monitor") so its second
+	// button can offer the other one; line 4 is 1 while a switch is still in progress.
+	wchar_t Contents[200];
+	int Length = swprintf_s(Contents, _countof(Contents), L"%d\n%s\n%s\n%d",
+		gIsPaused ? 1 : 0, gIsPaused ? gPausedProcessName : L"",
+		DisplayTvIsOnly(&gConfig.Tv) ? L"tv" : L"monitor", gSwitchBusy ? 1 : 0);
 	if (Length < 0)
 	{
 		return;
@@ -1095,6 +999,7 @@ void UnpausePreviouslyPausedProcess(void)
 		DbgPrint(L"Un-pause successful.");
 	}	
 	gIsPaused = FALSE;
+	gPausedBySleep = FALSE;
 	gPreviouslyPausedProcessId = 0;
 	gPausedProcessName[0] = L'\0';
 	UpdateWidgetState();
@@ -1102,6 +1007,31 @@ void UnpausePreviouslyPausedProcess(void)
 	{
 		CloseHandle(ProcessHandle);
 	}
+}
+
+// The app used to be called UniversalPauseButton and kept its settings under that
+// name. On the first start under the new name, bring them over (including the
+// encrypted TV key) so nothing has to be set up again. The old key is left alone.
+static void MigrateLegacySettings(void)
+{
+	HKEY NewKey = NULL;
+	HKEY OldKey = NULL;
+
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, KEY_READ, &NewKey) == ERROR_SUCCESS)
+	{
+		RegCloseKey(NewKey);
+		return;   // Already has settings of its own.
+	}
+	if (RegOpenKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" LEGACY_APPNAME, 0, KEY_READ, &OldKey) != ERROR_SUCCESS)
+	{
+		return;   // Nothing to bring over.
+	}
+	if (RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &NewKey, NULL) == ERROR_SUCCESS)
+	{
+		RegCopyTreeW(OldKey, NULL, NewKey);
+		RegCloseKey(NewKey);
+	}
+	RegCloseKey(OldKey);
 }
 
 u32 LoadRegistrySettings(void)
@@ -1185,39 +1115,15 @@ u32 LoadRegistrySettings(void)
 			.Destination = &gConfig.Autostart
 		},
 		{
-			.Name = L"HideIdleCursor",
-			.DataType = REG_DWORD,
-			.DefaultValue = &(u32) { 1 },
-			.MinValue = &(u32) { 0 },
-			.MaxValue = &(u32) { 1 },
-			.Destination = &gConfig.HideIdleCursor
-		},
-		{
-			.Name = L"CursorIdleTimeoutMs",
-			.DataType = REG_DWORD,
-			.DefaultValue = &(u32) { 2000 },
-			.MinValue = &(u32) { 200 },
-			.MaxValue = &(u32) { 60000 },
-			.Destination = &gConfig.CursorIdleTimeoutMs
-		},
-		{
-			.Name = L"CursorMoveThreshold",
+			.Name = L"SteamSelectKeys",
 			.DataType = REG_DWORD,
 			.DefaultValue = &(u32) { 0 },
 			.MinValue = &(u32) { 0 },
-			.MaxValue = &(u32) { 200 },
-			.Destination = &gConfig.CursorMoveThreshold
-		},
-		{
-			.Name = L"HideCursorOnAppSwitch",
-			.DataType = REG_DWORD,
-			.DefaultValue = &(u32) { 1 },
-			.MinValue = &(u32) { 0 },
 			.MaxValue = &(u32) { 1 },
-			.Destination = &gConfig.HideCursorOnAppSwitch
+			.Destination = &gConfig.SteamSelectKeys
 		},
 	};
-
+	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
 	if (Result != ERROR_SUCCESS)
 	{
@@ -1324,6 +1230,9 @@ u32 LoadRegistrySettings(void)
 		}
 	}
 
+	// The TV settings live in the same key; missing values keep their defaults.
+	TvLoadConfig(RegKey, &gConfig.Tv);
+
 Exit:
 	if (RegKey != NULL)
 	{
@@ -1371,51 +1280,489 @@ void DbgPrint(const wchar_t* Message, ...)
 	WriteConsoleW(gDbgConsole, FormattedMessage, (u32)wcslen(FormattedMessage), NULL, NULL);	
 }
 
+BOOL SetTrayIconEnabled(BOOL Enabled)
+{
+	if (Enabled == gTrayIconVisible)
+	{
+		return(TRUE);
+	}
+	if (Enabled)
+	{
+		gTrayNotifyIconData.cbSize = sizeof(gTrayNotifyIconData);
+		gTrayNotifyIconData.hWnd = gMainWindow;
+		gTrayNotifyIconData.uID = 1982;
+		gTrayNotifyIconData.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+		gTrayNotifyIconData.uCallbackMessage = WM_TRAYICON;
+		wcscpy_s(gTrayNotifyIconData.szTip, _countof(gTrayNotifyIconData.szTip), APPNAME L" - Settings");
+		gTrayNotifyIconData.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_ICON1));
+		if (gTrayNotifyIconData.hIcon == NULL || !Shell_NotifyIconW(NIM_ADD, &gTrayNotifyIconData))
+		{
+			return(FALSE);
+		}
+	}
+	else if (!Shell_NotifyIconW(NIM_DELETE, &gTrayNotifyIconData))
+	{
+		DbgPrint(L"Failed to remove tray icon.");
+		return(FALSE);
+	}
+	gTrayIconVisible = Enabled;
+	return(TRUE);
+}
+
+typedef struct _SETTING_FIELD
+{
+	const wchar_t* Name;
+	size_t Offset;
+	int Control;
+} SETTING_FIELD;
+
+#define WIDE_STRING_IMPL(Text) L##Text
+#define WIDE_STRING(Text) WIDE_STRING_IMPL(Text)
+#define SETTING_FIELD_ENTRY(Name, Control) { WIDE_STRING(#Name), offsetof(CONFIG, Name), Control }
+static const SETTING_FIELD gSettingFields[] = {
+	SETTING_FIELD_ENTRY(Debug, IDC_DEBUG),
+	SETTING_FIELD_ENTRY(TrayIcon, IDC_TRAY_ICON),
+	SETTING_FIELD_ENTRY(PauseOnSleep, IDC_PAUSE_ON_SLEEP),
+	SETTING_FIELD_ENTRY(WidgetPause, IDC_WIDGET_PAUSE),
+	SETTING_FIELD_ENTRY(Autostart, IDC_AUTOSTART),
+	SETTING_FIELD_ENTRY(SteamSelectKeys, IDC_STEAM_SELECT),
+	SETTING_FIELD_ENTRY(PauseKey, 0),
+	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
+};
+#undef SETTING_FIELD_ENTRY
+#undef WIDE_STRING
+#undef WIDE_STRING_IMPL
+
+static u32 WriteRegistrySettings(const CONFIG* Config)
+{
+	HKEY Key = NULL;
+	LONG Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME,
+		0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((u32)Result);
+	}
+	for (u32 i = 0; i < _countof(gSettingFields); i++)
+	{
+		Result = RegSetValueExW(Key, gSettingFields[i].Name, 0, REG_DWORD,
+			(const BYTE*)Config + gSettingFields[i].Offset, sizeof(u32));
+		if (Result != ERROR_SUCCESS)
+		{
+			break;
+		}
+	}
+	if (Result == ERROR_SUCCESS)
+	{
+		Result = RegSetValueExW(Key, L"ProcessNameToPause", 0, REG_SZ,
+			(const BYTE*)Config->ProcessNameToPause,
+			(DWORD)((wcslen(Config->ProcessNameToPause) + 1) * sizeof(wchar_t)));
+	}
+	if (Result == ERROR_SUCCESS)
+	{
+		Result = (LONG)TvSaveConfig(Key, &Config->Tv);
+	}
+	RegCloseKey(Key);
+	return((u32)Result);
+}
+
+BOOL SaveSettings(const CONFIG* Config)
+{
+	BOOL HotkeyChanged = !gHotkeyRegistered || Config->PauseKey != gConfig.PauseKey ||
+		Config->PauseKeyModifiers != gConfig.PauseKeyModifiers;
+	int NewHotkeyId = gHotkeyId == 1 ? 2 : 1;
+	BOOL HotkeyPrepared = FALSE;
+	BOOL ConsolePrepared = FALSE;
+	BOOL RegistryTouched = FALSE;
+	HWINEVENTHOOK ForegroundHook = NULL;
+	HANDLE PauseEvent = NULL;
+	u32 Result = ERROR_SUCCESS;
+	const wchar_t* Operation = L"apply settings";
+
+	// Prepare fallible resources first; keep the old hotkey alive until commit.
+	if (HotkeyChanged)
+	{
+		Operation = L"register the shortcut (it may already be in use)";
+		if (!RegisterHotKey(NULL, NewHotkeyId, MOD_NOREPEAT | Config->PauseKeyModifiers, Config->PauseKey))
+		{
+			Result = GetLastError();
+			goto Failed;
+		}
+		HotkeyPrepared = TRUE;
+	}
+	if (Config->WidgetPause && gPauseSignalEvent == NULL)
+	{
+		Operation = L"enable the Game Bar widget";
+		PauseEvent = CreatePauseSignalEvent();
+		if (PauseEvent == NULL)
+		{
+			Result = GetLastError();
+			goto Failed;
+		}
+	}
+	if (Config->PauseOnSleep && gForegroundHook == NULL)
+	{
+		Operation = L"track foreground app changes";
+		ForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+			NULL, ForegroundChangeProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+		if (ForegroundHook == NULL)
+		{
+			Result = GetLastError();
+			goto Failed;
+		}
+	}
+	if (Config->Debug && !gConfig.Debug)
+	{
+		Operation = L"open the debug console";
+		if (!AllocConsole())
+		{
+			Result = GetLastError();
+			goto Failed;
+		}
+		ConsolePrepared = TRUE;
+		gDbgConsole = GetStdHandle(STD_OUTPUT_HANDLE);
+		if (gDbgConsole == NULL || gDbgConsole == INVALID_HANDLE_VALUE)
+		{
+			Result = GetLastError();
+			goto Failed;
+		}
+	}
+	Operation = L"update the tray icon";
+	if (!SetTrayIconEnabled(Config->TrayIcon))
+	{
+		Result = ERROR_GEN_FAILURE;
+		goto Failed;
+	}
+	Operation = L"save settings to the registry";
+	RegistryTouched = TRUE;
+	Result = WriteRegistrySettings(Config);
+	if (Result != ERROR_SUCCESS)
+	{
+		goto Failed;
+	}
+	Operation = L"update Windows startup registration";
+	Result = UpdateAutostartRegistration(Config);
+	if (Result != ERROR_SUCCESS)
+	{
+		goto Failed;
+	}
+
+	if (HotkeyPrepared)
+	{
+		UnregisterHotKey(NULL, gHotkeyId);
+		gHotkeyId = NewHotkeyId;
+		gHotkeyRegistered = TRUE;
+	}
+	if (ForegroundHook != NULL)
+	{
+		gForegroundHook = ForegroundHook;
+	}
+	if (PauseEvent != NULL)
+	{
+		gPauseSignalEvent = PauseEvent;
+		if (gSwitchSignalEvent == NULL)
+		{
+			gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
+		}
+		RegisterWidgetLaunchProtocol();
+	}
+	if (!Config->PauseOnSleep && gPausedBySleep && gIsPaused)
+	{
+		UnpausePreviouslyPausedProcess();
+	}
+	if (!Config->WidgetPause && gPauseSignalEvent != NULL)
+	{
+		CloseHandle(gPauseSignalEvent);
+		gPauseSignalEvent = NULL;
+		if (gSwitchSignalEvent != NULL)
+		{
+			CloseHandle(gSwitchSignalEvent);
+			gSwitchSignalEvent = NULL;
+		}
+		DeleteWidgetStateFile();
+	}
+	if (!Config->Debug && gConfig.Debug)
+	{
+		if (!FreeConsole())
+		{
+			MsgBox(L"Failed to close the debug console. Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONWARNING, GetLastError());
+		}
+		gDbgConsole = INVALID_HANDLE_VALUE;
+	}
+	gConfig = *Config;
+	SteamKeysEnable(gConfig.SteamSelectKeys);
+	if (gConfig.WidgetPause)
+	{
+		UpdateWidgetState();
+	}
+	DbgPrint(L"Settings saved and applied.");
+	return(TRUE);
+
+Failed:
+	if (RegistryTouched)
+	{
+		u32 RestoreResult = WriteRegistrySettings(&gConfig);
+		u32 AutostartResult = UpdateAutostartRegistration(&gConfig);
+		if (RestoreResult != ERROR_SUCCESS || AutostartResult != ERROR_SUCCESS)
+		{
+			MsgBox(L"Could not fully restore saved settings (registry: 0x%08lx, startup: 0x%08lx). Please save again before restarting.",
+				APPNAME L" Error", MB_OK | MB_ICONERROR, RestoreResult, AutostartResult);
+		}
+	}
+	if (!SetTrayIconEnabled(gConfig.TrayIcon))
+	{
+		MsgBox(L"Could not restore the tray icon. Run the app again to reopen Settings.", APPNAME L" Error", MB_OK | MB_ICONERROR);
+	}
+	if (HotkeyPrepared) UnregisterHotKey(NULL, NewHotkeyId);
+	if (ForegroundHook != NULL) UnhookWinEvent(ForegroundHook);
+	if (PauseEvent != NULL) CloseHandle(PauseEvent);
+	if (ConsolePrepared)
+	{
+		FreeConsole();
+		gDbgConsole = INVALID_HANDLE_VALUE;
+	}
+	wchar_t Error[512];
+	swprintf_s(Error, _countof(Error), L"Could not %s.\nError: 0x%08lx\nChanges were not applied.", Operation, Result);
+	MessageBoxW(gSettingsWindow, Error, APPNAME L" - Settings", MB_OK | MB_ICONERROR);
+	return(FALSE);
+}
+
+static BOOL ReadSettingsNumber(HWND Window, int Control, u32 Minimum, u32 Maximum, u32* Value)
+{
+	BOOL Valid = FALSE;
+	UINT Number = GetDlgItemInt(Window, Control, &Valid, FALSE);
+	wchar_t Text[32];
+	GetDlgItemTextW(Window, Control, Text, _countof(Text));
+	for (size_t i = 0; Text[i] != L'\0'; i++)
+	{
+		if (Text[i] < L'0' || Text[i] > L'9') Valid = FALSE;
+	}
+	if (!Valid || Number < Minimum || Number > Maximum)
+	{
+		wchar_t Error[128];
+		swprintf_s(Error, _countof(Error), L"Enter a whole number from %lu to %lu.", Minimum, Maximum);
+		MessageBoxW(Window, Error, APPNAME L" - Settings", MB_OK | MB_ICONWARNING);
+		SetFocus(GetDlgItem(Window, Control));
+		SendDlgItemMessageW(Window, Control, EM_SETSEL, 0, -1);
+		return(FALSE);
+	}
+	*Value = Number;
+	return(TRUE);
+}
+
+static BOOL ReadSettingsControls(HWND Window, CONFIG* Config)
+{
+	*Config = gConfig;
+	for (u32 i = 0; i < _countof(gSettingFields); i++)
+	{
+		if (gSettingFields[i].Control != 0)
+		{
+			*(u32*)((BYTE*)Config + gSettingFields[i].Offset) =
+				IsDlgButtonChecked(Window, gSettingFields[i].Control) == BST_CHECKED;
+		}
+	}
+	LRESULT Selection = SendDlgItemMessageW(Window, IDC_PAUSE_KEY, CB_GETCURSEL, 0, 0);
+	if (Selection == CB_ERR)
+	{
+		MessageBoxW(Window, L"Select a pause shortcut key.", APPNAME L" - Settings", MB_OK | MB_ICONWARNING);
+		return(FALSE);
+	}
+	Config->PauseKey = (u32)SendDlgItemMessageW(Window, IDC_PAUSE_KEY, CB_GETITEMDATA, (WPARAM)Selection, 0);
+	Config->PauseKeyModifiers =
+		(IsDlgButtonChecked(Window, IDC_MOD_CTRL) == BST_CHECKED ? MOD_CONTROL : 0) |
+		(IsDlgButtonChecked(Window, IDC_MOD_SHIFT) == BST_CHECKED ? MOD_SHIFT : 0) |
+		(IsDlgButtonChecked(Window, IDC_MOD_ALT) == BST_CHECKED ? MOD_ALT : 0) |
+		(IsDlgButtonChecked(Window, IDC_MOD_WIN) == BST_CHECKED ? MOD_WIN : 0);
+	GetDlgItemTextW(Window, IDC_PROCESS_NAME, Config->ProcessNameToPause, _countof(Config->ProcessNameToPause));
+	return(TRUE);
+}
+
+INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
+{
+	UNREFERENCED_PARAMETER(LParam);
+	switch (Message)
+	{
+		case WM_INITDIALOG:
+		{
+			gSettingsWindow = Window;
+			SendMessageW(Window, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_ICON1)));
+			for (u32 i = 0; i < _countof(gSettingFields); i++)
+			{
+				if (gSettingFields[i].Control != 0)
+				{
+					CheckDlgButton(Window, gSettingFields[i].Control,
+						*(const u32*)((const BYTE*)&gConfig + gSettingFields[i].Offset) ? BST_CHECKED : BST_UNCHECKED);
+				}
+			}
+			for (UINT Key = 1; Key <= 0xFE; Key++)
+			{
+				wchar_t Name[80] = { 0 };
+				wchar_t Label[112];
+				UINT ScanCode = MapVirtualKeyW(Key, MAPVK_VK_TO_VSC_EX);
+				LONG KeyData = (LONG)((ScanCode & 0xFF) << 16);
+				if ((ScanCode & 0xFF00) != 0) KeyData |= 1 << 24;
+				if (ScanCode != 0) GetKeyNameTextW(KeyData, Name, _countof(Name));
+				if (Name[0] == L'\0') wcscpy_s(Name, _countof(Name), L"Virtual key");
+				swprintf_s(Label, _countof(Label), L"%s (0x%02X)", Name, Key);
+				LRESULT Index = SendDlgItemMessageW(Window, IDC_PAUSE_KEY, CB_ADDSTRING, 0, (LPARAM)Label);
+				SendDlgItemMessageW(Window, IDC_PAUSE_KEY, CB_SETITEMDATA, (WPARAM)Index, Key);
+				if (Key == gConfig.PauseKey)
+				{
+					SendDlgItemMessageW(Window, IDC_PAUSE_KEY, CB_SETCURSEL, (WPARAM)Index, 0);
+				}
+			}
+			CheckDlgButton(Window, IDC_MOD_CTRL, gConfig.PauseKeyModifiers & MOD_CONTROL ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_MOD_SHIFT, gConfig.PauseKeyModifiers & MOD_SHIFT ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_MOD_ALT, gConfig.PauseKeyModifiers & MOD_ALT ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_MOD_WIN, gConfig.PauseKeyModifiers & MOD_WIN ? BST_CHECKED : BST_UNCHECKED);
+			SetDlgItemTextW(Window, IDC_PROCESS_NAME, gConfig.ProcessNameToPause);
+			SendDlgItemMessageW(Window, IDC_PROCESS_NAME, EM_SETLIMITTEXT, _countof(gConfig.ProcessNameToPause) - 1, 0);
+			return(TRUE);
+		}
+		case WM_COMMAND:
+		{
+			switch (LOWORD(WParam))
+			{
+				case IDC_TV_SETTINGS:
+					OpenTvSettings(Window);
+					return(TRUE);
+				case IDOK:
+				case IDC_APPLY:
+				{
+					CONFIG Config;
+					if (ReadSettingsControls(Window, &Config) && SaveSettings(&Config))
+					{
+						SetDlgItemTextW(Window, IDC_SETTINGS_STATUS, L"Saved. All changes are active.");
+						if (LOWORD(WParam) == IDOK) DestroyWindow(Window);
+					}
+					return(TRUE);
+				}
+				case IDCANCEL:
+					DestroyWindow(Window);
+					return(TRUE);
+			}
+			if (HIWORD(WParam) == BN_CLICKED || HIWORD(WParam) == EN_CHANGE || HIWORD(WParam) == CBN_SELCHANGE)
+			{
+				SetDlgItemTextW(Window, IDC_SETTINGS_STATUS, L"Changes take effect when saved. No restart required.");
+			}
+			break;
+		}
+		case WM_CLOSE:
+			DestroyWindow(Window);
+			return(TRUE);
+		case WM_DESTROY:
+			gSettingsWindow = NULL;
+			return(TRUE);
+	}
+	return(FALSE);
+}
+
+void OpenSettings(void)
+{
+	if (gSettingsWindow == NULL)
+	{
+		gSettingsWindow = CreateDialogParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_SETTINGS),
+			NULL, SettingsCallback, 0);
+		if (gSettingsWindow == NULL)
+		{
+			MsgBox(L"Failed to open Settings! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
+			return;
+		}
+	}
+	ShowWindow(gSettingsWindow, IsIconic(gSettingsWindow) ? SW_RESTORE : SW_SHOW);
+	SetForegroundWindow(gSettingsWindow);
+}
+
 LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARAM WParam, _In_ LPARAM LParam)
 {
 	LRESULT Result = 0;
-	static BOOL QuitMessageBoxIsShowing = FALSE;
 
 	switch (Message)
 	{
-		case WM_APP_SHOW_CURSOR:
-		{
-			// Deferred from the low-level mouse hook: real movement was detected, so
-			// restore the pointer here on the normal message-pump path.
-			gShowCursorPending = FALSE;
-			if (gConfig.HideIdleCursor)
-			{
-				ShowCursorNow();
-			}
+		case WM_APP_SETTINGS:
+			OpenSettings();
 			break;
-		}
-		case WM_TIMER:
-		{
-			if (WParam == IDT_CURSOR_IDLE_TIMER && gConfig.HideIdleCursor)
-			{
-				if (!gIsCursorHidden && (GetTickCount() - gLastRealMoveTick) >= gConfig.CursorIdleTimeoutMs)
-				{
-					HideCursorNow();
-				}
-			}
+		case WM_APP_TV_STATE:
+			// A TV worker finished (for example a screen switch): tell the widget.
+			UpdateWidgetState();
 			break;
-		}
+		case WM_DISPLAYCHANGE:
+			// The set of screens changed, so the widget's "Switch to ..." label may be stale.
+			UpdateWidgetState();
+			Result = DefWindowProcW(Window, Message, WParam, LParam);
+			break;
+		case WM_ENDSESSION:
+			// WParam: the session really is ending. ENDSESSION_LOGOFF: sign-out, not shutdown.
+			if (WParam != 0 && ((u32)LParam & ENDSESSION_LOGOFF) == 0)
+			{
+				TvHandleShutdown();
+			}
+			Result = DefWindowProcW(Window, Message, WParam, LParam);
+			break;
+		case WM_CLOSE:
+			gIsRunning = FALSE;
+			PostQuitMessage(0);
+			break;
 		case WM_TRAYICON:
 		{
-			if (!QuitMessageBoxIsShowing && (LParam == WM_LBUTTONDOWN || LParam == WM_RBUTTONDOWN || LParam == WM_MBUTTONDOWN))
+			if (LParam == WM_LBUTTONUP)
 			{
-				QuitMessageBoxIsShowing = TRUE;
-				// Show the real cursor so the confirmation dialog is usable.
-				ShowCursorNow();
-				if (MessageBox(Window, L"Quit " APPNAME L"?", L"Are you sure?", MB_YESNO | MB_ICONQUESTION | MB_SYSTEMMODAL) == IDYES)
+				OpenSettings();
+			}
+			else if (LParam == WM_RBUTTONUP && !gTrayMenuVisible)
+			{
+				HMENU Menu = CreatePopupMenu();
+				if (Menu == NULL)
 				{
-					Shell_NotifyIconW(NIM_DELETE, &gTrayNotifyIconData);
-					gIsRunning = FALSE;
-					PostQuitMessage(0);
+					MsgBox(L"Failed to create tray menu! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
+					break;
 				}
-				else
+				// Screen switching works without a configured TV (it then only moves the
+				// picture and toggles Xbox Mode); the TV power items need one.
+				AppendMenuW(Menu, MF_STRING | (gSwitchBusy ? MF_GRAYED : 0), IDM_SWITCH_DISPLAY,
+					DisplayTvIsOnly(&gConfig.Tv) ? L"Switch to monitor" : L"Switch to TV");
+				if (TvIsConfigured(&gConfig.Tv))
 				{
-					QuitMessageBoxIsShowing = FALSE;
+					AppendMenuW(Menu, MF_STRING, IDM_TV_ON, L"TV on");
+					AppendMenuW(Menu, MF_STRING, IDM_TV_OFF, L"TV off");
+				}
+				AppendMenuW(Menu, MF_SEPARATOR, 0, NULL);
+				AppendMenuW(Menu, MF_STRING, IDM_SETTINGS, L"Settings...");
+				AppendMenuW(Menu, MF_STRING, IDM_TV_SETTINGS, L"TV and display...");
+				AppendMenuW(Menu, MF_SEPARATOR, 0, NULL);
+				AppendMenuW(Menu, MF_STRING, IDM_EXIT, L"Exit");
+				SetMenuDefaultItem(Menu, IDM_SETTINGS, FALSE);
+				POINT Position;
+				GetCursorPos(&Position);
+				gTrayMenuVisible = TRUE;
+				SetForegroundWindow(Window);
+				UINT Command = (UINT)TrackPopupMenu(Menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+					Position.x, Position.y, 0, Window, NULL);
+				DestroyMenu(Menu);
+				gTrayMenuVisible = FALSE;
+				PostMessageW(Window, WM_NULL, 0, 0);
+				if (Command == IDM_SETTINGS)
+				{
+					OpenSettings();
+				}
+				else if (Command == IDM_TV_SETTINGS)
+				{
+					OpenTvSettings(NULL);
+				}
+				else if (Command == IDM_SWITCH_DISPLAY)
+				{
+					StartTvJob(TV_JOB_SWITCH_TOGGLE);
+				}
+				else if (Command == IDM_TV_ON)
+				{
+					StartTvJob(TV_JOB_ON);
+				}
+				else if (Command == IDM_TV_OFF)
+				{
+					StartTvJob(TV_JOB_OFF);
+				}
+				else if (Command == IDM_EXIT)
+				{
+					PostMessageW(Window, WM_CLOSE, 0, 0);
 				}
 			}
 			break;
@@ -1427,7 +1774,9 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 				case PBT_APMSUSPEND:
 				{
 					// System is about to enter a low-power (sleep/suspend) state.
+					// Freeze the game first (instant), then deal with the TV.
 					HandleSystemSuspend();
+					TvHandleSuspend();
 					break;
 				}
 				case PBT_APMRESUMEAUTOMATIC:
@@ -1435,6 +1784,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 				{
 					// System has resumed from a low-power state.
 					HandleSystemResume();
+					TvHandleResume(WParam == PBT_APMRESUMESUSPEND);
 					break;
 				}
 				default:
@@ -1452,4 +1802,614 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		}
 	}
 	return(Result);
+}
+
+// ---------------------------------------------------------------------------
+// TV integration glue. The TV itself is in Tv.c and the screens in Display.c;
+// this part decides *when* to use them and wires them to the rest of the app.
+// ---------------------------------------------------------------------------
+
+static void TvLogToDebugConsole(const wchar_t* Line)
+{
+	DbgPrint(L"%s", Line);
+}
+
+// Worker for one TV job. Runs off the main thread because talking to the TV can take
+// seconds (and waking it after the PC resumes, the better part of a minute).
+static DWORD WINAPI TvJobThread(LPVOID Parameter)
+{
+	TV_JOB* Job = (TV_JOB*)Parameter;
+
+	switch (Job->Kind)
+	{
+		case TV_JOB_ON:
+			TvTurnOn(&Job->Tv, 20000, L"tray menu", FALSE);
+			break;
+		case TV_JOB_OFF:
+			TvTurnOff(&Job->Tv, 3000, L"tray menu");
+			break;
+		case TV_JOB_ON_AFTER_BOOT:
+		{
+			// The app usually starts before the shell and the screens have settled: Xbox
+			// Mode may not be up yet, and a monitor that is slow to wake can leave the TV
+			// as Windows' only display for a moment. So with the restriction on, wait (up
+			// to two minutes) until "Xbox Mode with the TV as the only display" has held
+			// steadily for ten seconds. If the picture is on the monitor, the TV stays off.
+			const int Required = Job->Tv.OnlyInXboxTvMode ? 5 : 1;
+			ULONGLONG Deadline = GetTickCount64() + 120000;
+			int Steady = 0;
+			while (Steady < Required && GetTickCount64() < Deadline)
+			{
+				Steady = TvAutomationAllowed(&Job->Tv) ? Steady + 1 : 0;
+				if (Steady < Required)
+				{
+					Sleep(2000);
+				}
+			}
+			if (Steady < Required)
+			{
+				wchar_t State[320];
+				DisplayDescribe(&Job->Tv, State, _countof(State));
+				TvLog(L"PC start: leaving the TV alone (%s).", State);
+				break;
+			}
+		}
+		// fall through
+		case TV_JOB_ON_AFTER_WAKE:
+			if (TvStreamIsActive())
+			{
+				TvLog(L"A game stream is running; leaving the TV off.");
+			}
+			else
+			{
+				TvTurnOn(&Job->Tv, 45000, Job->Kind == TV_JOB_ON_AFTER_BOOT ? L"PC start" : L"PC wake", TRUE);
+			}
+			break;
+		case TV_JOB_SWITCH_TOGGLE:
+		case TV_JOB_SWITCH_TV:
+		case TV_JOB_SWITCH_MONITOR:
+			if (InterlockedCompareExchange(&gSwitchBusy, 1, 0) != 0)
+			{
+				TvLog(L"A screen switch is already in progress.");
+				break;
+			}
+			PostMessageW(gMainWindow, WM_APP_TV_STATE, 0, 0);
+			DisplaySwitchMode(&Job->Tv,
+				Job->Kind == TV_JOB_SWITCH_TV ? DISPLAY_TARGET_TV :
+				Job->Kind == TV_JOB_SWITCH_MONITOR ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_TOGGLE);
+			InterlockedExchange(&gSwitchBusy, 0);
+			break;
+	}
+
+	PostMessageW(gMainWindow, WM_APP_TV_STATE, 0, 0);
+	free(Job);
+	return(0);
+}
+
+void StartTvJob(int Kind)
+{
+	TV_JOB* Job = (TV_JOB*)malloc(sizeof(TV_JOB));
+	if (Job == NULL)
+	{
+		return;
+	}
+	Job->Kind = Kind;
+	Job->Tv = gConfig.Tv;
+	HANDLE Thread = CreateThread(NULL, 0, TvJobThread, Job, 0, NULL);
+	if (Thread == NULL)
+	{
+		TvLog(L"Could not start a TV worker thread (error %lu).", GetLastError());
+		free(Job);
+		return;
+	}
+	CloseHandle(Thread);
+}
+
+// The PC is about to sleep. Whether the TV takes part is decided now, while the
+// screens are still up, and remembered for the wake-up: right after resume the TV is
+// off, so Windows cannot reliably tell whether it is "the only display".
+void TvHandleSuspend(void)
+{
+	gTvResumeHandled = FALSE;
+	// The guard only covers a stream that is running; that ends with the sleep.
+	TvStreamClear();
+	gTvFollowsPc = TvAutomationAllowed(&gConfig.Tv);
+	if (!gTvFollowsPc)
+	{
+		if (TvIsConfigured(&gConfig.Tv))
+		{
+			wchar_t State[320];
+			DisplayDescribe(&gConfig.Tv, State, _countof(State));
+			TvLog(L"PC sleep: leaving the TV alone (%s).", State);
+		}
+		return;
+	}
+	// Synchronous on purpose: Windows allows about two seconds before it sleeps.
+	if (gConfig.Tv.OffOnSleep)
+	{
+		TvTurnOff(&gConfig.Tv, 1500, L"PC sleep");
+	}
+}
+
+// Windows sends PBT_APMRESUMEAUTOMATIC on every wake, and PBT_APMRESUMESUSPEND as well
+// once it knows a person is there (they pressed a key, moved the mouse, used the power
+// button). A wake by the network or a timer - Wake-on-LAN for a stream, say - gets only
+// the first. ByUser tells the two apart.
+void TvHandleResume(BOOL ByUser)
+{
+	if (gTvResumeHandled)
+	{
+		return;
+	}
+	if (gConfig.Tv.WakeOnlyForUser && !ByUser)
+	{
+		if (gTvFollowsPc)
+		{
+			TvLog(L"PC woke without a person present (network or timer); TV left off for now.");
+		}
+		return;   // Not handled yet: the "person is there" message may still come.
+	}
+	gTvResumeHandled = TRUE;
+	if (gTvFollowsPc && gConfig.Tv.OnOnResume)
+	{
+		StartTvJob(TV_JOB_ON_AFTER_WAKE);
+	}
+}
+
+void TvHandleShutdown(void)
+{
+	if (!TvIsConfigured(&gConfig.Tv) || !gConfig.Tv.OffOnShutdown)
+	{
+		return;
+	}
+	if (!TvAutomationAllowed(&gConfig.Tv))
+	{
+		TvLog(L"PC shutdown: leaving the TV alone.");
+		return;
+	}
+	TvTurnOff(&gConfig.Tv, 1500, L"PC shutdown");
+}
+
+// Starts a second copy of this program, fully detached, with the given argument.
+static void SpawnSelf(const wchar_t* Argument)
+{
+	wchar_t ExePath[MAX_PATH];
+	wchar_t CommandLine[MAX_PATH + 64];
+	STARTUPINFOW Startup = { sizeof(Startup) };
+	PROCESS_INFORMATION Process = { 0 };
+
+	DWORD Length = GetModuleFileNameW(NULL, ExePath, _countof(ExePath));
+	if (Length == 0 || Length >= _countof(ExePath) ||
+		swprintf_s(CommandLine, _countof(CommandLine), L"\"%s\" %s", ExePath, Argument) < 0)
+	{
+		return;
+	}
+	if (CreateProcessW(ExePath, CommandLine, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &Startup, &Process))
+	{
+		CloseHandle(Process.hThread);
+		CloseHandle(Process.hProcess);
+	}
+}
+
+// Stream hook, run by Sunshine / Apollo when a stream starts.
+//
+// With "stream on the TV output" (the default) the stream gets the console setup
+// without anyone needing to be in the room: Windows shows on the TV output only and
+// enters Xbox Mode, while the TV itself stays off. A TV in standby still counts as a
+// connected display, so it does not have to be turned on for this. Nothing is undone
+// when the stream ends: the PC simply stays in that setup, with the TV off.
+//
+// Without that option the hook only turns the TV off, and only where the TV follows
+// the PC anyway.
+//
+// Either way the TV is only ever turned off if it is showing this PC: someone may be
+// watching something else on it.
+static int StreamStart(void)
+{
+	const TV_CONFIG* Tv = &gConfig.Tv;
+	wchar_t State[320];
+	BOOL WasTvOnly = DisplayTvIsOnly(Tv);
+	DisplayDescribe(Tv, State, _countof(State));
+
+	// From here on nothing may turn the TV on.
+	TvStreamSet();
+
+	if (Tv->StreamOnTv)
+	{
+		BOOL Switched = FALSE;
+		if (!WasTvOnly)
+		{
+			LONG Result = DisplayTargetConnected(Tv, TRUE) ? DisplaySwitch(Tv, TRUE, FALSE) : ERROR_NOT_FOUND;
+			if (Result == ERROR_SUCCESS)
+			{
+				Switched = TRUE;
+				Sleep(1500);   // let the new display mode settle before the shell changes
+			}
+			else
+			{
+				TvLog(L"Stream started: could not move the picture to the TV output (error %ld); staying as is (%s).", Result, State);
+			}
+		}
+		if (WasTvOnly || Switched)
+		{
+			XboxModeSet(TRUE, 10000);
+			TvLog(L"Stream started: picture on the TV output, Xbox Mode, TV off. Before: %s.", State);
+		}
+	}
+	else if (!TvAutomationAllowed(Tv) && !(TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) && TvIsShowingPc(Tv)))
+	{
+		TvLog(L"Stream started: leaving the TV alone (%s).", State);
+		return(0);
+	}
+
+	if (TvIsShowingPc(Tv))
+	{
+		TvTurnOff(Tv, 3000, L"stream started");
+	}
+	// Check once more a little later, in case the TV was just starting up.
+	SpawnSelf(L"--stream-recheck");
+	return(0);
+}
+
+// Returns TRUE (and sets ExitCode) when CmdLine is a one-shot command, which has then
+// been carried out. Returns FALSE for a normal start.
+BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
+{
+	enum
+	{
+		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
+		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_IMPORT
+	};
+	static const struct { const wchar_t* Name; int Command; } Commands[] = {
+		{ L"--tv-on", CMD_TV_ON },
+		{ L"--tv-off", CMD_TV_OFF },
+		{ L"--tv-input", CMD_TV_INPUT },
+		{ L"--tv-volume-up", CMD_VOLUME_UP },
+		{ L"--tv-volume-down", CMD_VOLUME_DOWN },
+		{ L"--tv-mute", CMD_MUTE },
+		{ L"--switch-display", CMD_SWITCH },
+		{ L"--switch-tv", CMD_SWITCH_TV },
+		{ L"--switch-monitor", CMD_SWITCH_MONITOR },
+		{ L"--display-check", CMD_DISPLAY_CHECK },
+		{ L"--steam-check", CMD_STEAM_CHECK },
+		{ L"--stream-start", CMD_STREAM_START },
+		{ L"--stream-end", CMD_STREAM_END },
+		{ L"--stream-recheck", CMD_STREAM_RECHECK },
+		{ L"--tv-import", CMD_IMPORT },
+	};
+
+	int Command = -1;
+	const wchar_t* Argument = L"";
+	for (size_t i = 0; i < _countof(Commands); i++)
+	{
+		size_t Length = wcslen(Commands[i].Name);
+		if (_wcsnicmp(CmdLine, Commands[i].Name, Length) == 0 && (CmdLine[Length] == L'\0' || CmdLine[Length] == L' '))
+		{
+			Command = Commands[i].Command;
+			Argument = CmdLine + Length;
+			while (*Argument == L' ') Argument++;
+			break;
+		}
+	}
+	if (Command < 0)
+	{
+		return(FALSE);
+	}
+
+	*ExitCode = 1;
+	if (LoadRegistrySettings() != ERROR_SUCCESS)
+	{
+		return(TRUE);
+	}
+	TvLogSink = TvLogToDebugConsole;
+	const TV_CONFIG* Tv = &gConfig.Tv;
+	int Result = TV_OK;
+
+	switch (Command)
+	{
+		case CMD_TV_ON:
+			*ExitCode = TvTurnOn(Tv, 20000, L"command line", FALSE) ? 0 : 1;
+			break;
+		case CMD_TV_OFF:
+			*ExitCode = TvTurnOff(Tv, 3000, L"command line") ? 0 : 1;
+			break;
+		case CMD_TV_INPUT:
+			Result = TvIsConfigured(Tv) ? TvSetInput(Tv) : TV_ERR_CONFIG;
+			break;
+		case CMD_VOLUME_UP:
+		case CMD_VOLUME_DOWN:
+			Result = TvIsConfigured(Tv) ? TvVolumeStep(Tv, Command == CMD_VOLUME_UP) : TV_ERR_CONFIG;
+			break;
+		case CMD_MUTE:
+			Result = TvIsConfigured(Tv) ? TvMuteToggle(Tv) : TV_ERR_CONFIG;
+			break;
+		case CMD_SWITCH:
+		case CMD_SWITCH_TV:
+		case CMD_SWITCH_MONITOR:
+			*ExitCode = DisplaySwitchMode(Tv,
+				Command == CMD_SWITCH_TV ? DISPLAY_TARGET_TV :
+				Command == CMD_SWITCH_MONITOR ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_TOGGLE) ? 0 : 1;
+			break;
+		case CMD_STEAM_CHECK:
+		{
+			// Read-only: what the Select-button feature can see right now.
+			wchar_t State[512];
+			SteamKeysDescribe(State, _countof(State));
+			TvLog(L"Steam check: %s.", State);
+			*ExitCode = 0;
+			break;
+		}
+		case CMD_DISPLAY_CHECK:
+		{
+			// Dry run: asks Windows whether each switch would be accepted, changes nothing.
+			wchar_t State[320];
+			DisplayDescribe(Tv, State, _countof(State));
+			LONG ToTv = DisplaySwitch(Tv, TRUE, TRUE);
+			LONG ToMonitor = DisplaySwitch(Tv, FALSE, TRUE);
+			TvLog(L"Display check: %s. TV connected: %s, monitor connected: %s. Switch to TV: %s (%ld). Switch to monitor: %s (%ld).",
+				State,
+				DisplayTargetConnected(Tv, TRUE) ? L"yes" : L"no",
+				DisplayTargetConnected(Tv, FALSE) ? L"yes" : L"no",
+				ToTv == ERROR_SUCCESS ? L"ok" : L"refused", ToTv,
+				ToMonitor == ERROR_SUCCESS ? L"ok" : L"refused", ToMonitor);
+			*ExitCode = (ToTv == ERROR_SUCCESS && ToMonitor == ERROR_SUCCESS) ? 0 : 1;
+			break;
+		}
+		case CMD_STREAM_START:
+			*ExitCode = StreamStart();
+			break;
+		case CMD_STREAM_END:
+			TvStreamClear();
+			TvLog(L"Stream ended.");
+			*ExitCode = 0;
+			break;
+		case CMD_STREAM_RECHECK:
+			Sleep(10000);
+			*ExitCode = 0;
+			if (TvStreamIsActive() && TvIsShowingPc(Tv))
+			{
+				TvTurnOff(Tv, 3000, L"stream started, second check");
+			}
+			break;
+		case CMD_IMPORT:
+		{
+			// Takes over the settings of the earlier standalone tool (cec-mote-win),
+			// including its encrypted pre-shared key.
+			wchar_t Path[MAX_PATH];
+			wcsncpy_s(Path, _countof(Path), Argument, _TRUNCATE);
+			StrTrimW(Path, L" \t");
+			PathUnquoteSpacesW(Path);
+			CONFIG Config = gConfig;
+			if (!TvImportCecMote(Path, &Config.Tv))
+			{
+				TvLog(L"Import failed: could not read TV settings from %s.", Path);
+				break;
+			}
+			u32 Saved = WriteRegistrySettings(&Config);
+			if (Saved != ERROR_SUCCESS)
+			{
+				TvLog(L"Import failed: could not save the settings (error %lu).", Saved);
+				break;
+			}
+			TvLog(L"Imported TV settings from %s (TV at %s, HDMI %lu).", Path, Config.Tv.Host, Config.Tv.HdmiPort);
+			*ExitCode = 0;
+			break;
+		}
+	}
+
+	if (Result != TV_OK)
+	{
+		TvLog(L"%s failed: %s.", CmdLine, TvDescribeError(Result));
+	}
+	else if (Command == CMD_TV_INPUT || Command == CMD_VOLUME_UP || Command == CMD_VOLUME_DOWN || Command == CMD_MUTE)
+	{
+		*ExitCode = 0;
+	}
+	return(TRUE);
+}
+
+// ---- "TV and display" settings dialog -------------------------------------
+
+static void SetTvStatus(HWND Window, const wchar_t* Format, ...)
+{
+	wchar_t Text[400];
+	va_list Args;
+	va_start(Args, Format);
+	_vsnwprintf_s(Text, _countof(Text), _TRUNCATE, Format, Args);
+	va_end(Args);
+	SetDlgItemTextW(Window, IDC_TV_STATUS, Text);
+}
+
+// Reads the dialog into Tv, starting from the saved settings. An empty key box keeps
+// the key that is already saved.
+static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
+{
+	static const struct { int Control; size_t Offset; } Checks[] = {
+		{ IDC_TV_ENABLED, offsetof(TV_CONFIG, Enabled) },
+		{ IDC_TV_OFF_SLEEP, offsetof(TV_CONFIG, OffOnSleep) },
+		{ IDC_TV_ON_RESUME, offsetof(TV_CONFIG, OnOnResume) },
+		{ IDC_TV_ON_STARTUP, offsetof(TV_CONFIG, OnAtStartup) },
+		{ IDC_TV_OFF_SHUTDOWN, offsetof(TV_CONFIG, OffOnShutdown) },
+		{ IDC_TV_XBOX_ONLY, offsetof(TV_CONFIG, OnlyInXboxTvMode) },
+		{ IDC_TV_WAKE_USER_ONLY, offsetof(TV_CONFIG, WakeOnlyForUser) },
+		{ IDC_TV_STREAM_ON_TV, offsetof(TV_CONFIG, StreamOnTv) },
+	};
+	wchar_t Key[128];
+	wchar_t OldHost[_countof(Tv->Host)];
+
+	*Tv = gConfig.Tv;
+	wcscpy_s(OldHost, _countof(OldHost), Tv->Host);
+	for (size_t i = 0; i < _countof(Checks); i++)
+	{
+		*(DWORD*)((BYTE*)Tv + Checks[i].Offset) = IsDlgButtonChecked(Window, Checks[i].Control) == BST_CHECKED;
+	}
+	GetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host, _countof(Tv->Host));
+	StrTrimW(Tv->Host, L" \t");
+	GetDlgItemTextW(Window, IDC_TV_MONITOR_ID, Tv->MonitorId, _countof(Tv->MonitorId));
+	StrTrimW(Tv->MonitorId, L" \t");
+	if (Tv->MonitorId[0] == L'\0')
+	{
+		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
+	}
+	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort))
+	{
+		return(FALSE);
+	}
+	if (Tv->Enabled && Tv->Host[0] == L'\0')
+	{
+		MessageBoxW(Window, L"Enter the TV's IP address, or use Find.", APPNAME L" - TV", MB_OK | MB_ICONWARNING);
+		SetFocus(GetDlgItem(Window, IDC_TV_HOST));
+		return(FALSE);
+	}
+	GetDlgItemTextW(Window, IDC_TV_PSK, Key, _countof(Key));
+	if (Key[0] != L'\0' && !TvSetPsk(Tv, Key))
+	{
+		SecureZeroMemory(Key, sizeof(Key));
+		MessageBoxW(Window, L"Could not encrypt the pre-shared key.", APPNAME L" - TV", MB_OK | MB_ICONERROR);
+		return(FALSE);
+	}
+	SecureZeroMemory(Key, sizeof(Key));
+	// A different TV has a different MAC address; look it up again below.
+	if (_wcsicmp(OldHost, Tv->Host) != 0)
+	{
+		Tv->Mac[0] = L'\0';
+	}
+	return(TRUE);
+}
+
+INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
+{
+	UNREFERENCED_PARAMETER(LParam);
+	switch (Message)
+	{
+		case WM_INITDIALOG:
+		{
+			const TV_CONFIG* Tv = &gConfig.Tv;
+			SendMessageW(Window, WM_SETICON, ICON_SMALL, (LPARAM)LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_ICON1)));
+			CheckDlgButton(Window, IDC_TV_ENABLED, Tv->Enabled ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_OFF_SLEEP, Tv->OffOnSleep ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_ON_RESUME, Tv->OnOnResume ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_ON_STARTUP, Tv->OnAtStartup ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_OFF_SHUTDOWN, Tv->OffOnShutdown ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_XBOX_ONLY, Tv->OnlyInXboxTvMode ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_WAKE_USER_ONLY, Tv->WakeOnlyForUser ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_TV_STREAM_ON_TV, Tv->StreamOnTv ? BST_CHECKED : BST_UNCHECKED);
+			SetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host);
+			SendDlgItemMessageW(Window, IDC_TV_HOST, EM_SETLIMITTEXT, _countof(Tv->Host) - 1, 0);
+			SendDlgItemMessageW(Window, IDC_TV_PSK, EM_SETLIMITTEXT, 100, 0);
+			SetDlgItemInt(Window, IDC_TV_HDMI, Tv->HdmiPort, FALSE);
+			SendDlgItemMessageW(Window, IDC_TV_HDMI, EM_SETLIMITTEXT, 2, 0);
+			SetDlgItemTextW(Window, IDC_TV_MONITOR_ID, Tv->MonitorId);
+			SendDlgItemMessageW(Window, IDC_TV_MONITOR_ID, EM_SETLIMITTEXT, _countof(Tv->MonitorId) - 1, 0);
+			SetDlgItemTextW(Window, IDC_TV_PSK_HINT, Tv->PskProtected[0] != L'\0' ?
+				L"A key is saved. Leave empty to keep it." : L"Set on the TV under IP control.");
+			wchar_t State[320];
+			DisplayDescribe(Tv, State, _countof(State));
+			SetTvStatus(Window, L"Now: %s.", State);
+			return(TRUE);
+		}
+		case WM_COMMAND:
+		{
+			switch (LOWORD(WParam))
+			{
+				case IDC_TV_FIND:
+				{
+					wchar_t Host[64];
+					HCURSOR Old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+					BOOL Found = TvDiscover(Host, _countof(Host), 3500);
+					SetCursor(Old);
+					if (Found)
+					{
+						SetDlgItemTextW(Window, IDC_TV_HOST, Host);
+						SetTvStatus(Window, L"Found a Sony TV at %s.", Host);
+					}
+					else
+					{
+						SetTvStatus(Window, L"No Sony TV found. Make sure it is on and on the same network, or type its address.");
+					}
+					return(TRUE);
+				}
+				case IDC_TV_TEST:
+				{
+					TV_CONFIG Tv;
+					if (!ReadTvControls(Window, &Tv))
+					{
+						return(TRUE);
+					}
+					wchar_t Model[64] = L"";
+					BOOL IsOn = FALSE;
+					HCURSOR Old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
+					int Power = TvGetPower(&Tv, &IsOn);
+					int System = Power == TV_OK ? TvQuerySystem(&Tv, Model, _countof(Model), NULL, 0) : Power;
+					SetCursor(Old);
+					if (Power != TV_OK)
+					{
+						SetTvStatus(Window, L"Connection failed: %s.", TvDescribeError(Power));
+					}
+					else if (System != TV_OK)
+					{
+						SetTvStatus(Window, L"The TV answers, but %s.", TvDescribeError(System));
+					}
+					else
+					{
+						SetTvStatus(Window, L"Connected, key accepted. %s%sThe TV is %s.",
+							Model, Model[0] != L'\0' ? L". " : L"", IsOn ? L"on" : L"in standby");
+					}
+					return(TRUE);
+				}
+				case IDOK:
+				{
+					CONFIG Config = gConfig;
+					if (!ReadTvControls(Window, &Config.Tv))
+					{
+						return(TRUE);
+					}
+					if (Config.Tv.Host[0] != L'\0' && Config.Tv.Mac[0] == L'\0')
+					{
+						// Needed to wake the TV's network interface from standby.
+						if (TvQuerySystem(&Config.Tv, NULL, 0, Config.Tv.Mac, _countof(Config.Tv.Mac)) != TV_OK ||
+							Config.Tv.Mac[0] == L'\0')
+						{
+							TvLookupMac(Config.Tv.Host, Config.Tv.Mac, _countof(Config.Tv.Mac));
+						}
+					}
+					u32 Result = WriteRegistrySettings(&Config);
+					if (Result != ERROR_SUCCESS)
+					{
+						SetTvStatus(Window, L"Could not save the settings (error 0x%08lx).", Result);
+						return(TRUE);
+					}
+					gConfig.Tv = Config.Tv;
+					UpdateWidgetState();
+					TvLog(L"TV settings saved.");
+					EndDialog(Window, IDOK);
+					return(TRUE);
+				}
+				case IDCANCEL:
+					EndDialog(Window, IDCANCEL);
+					return(TRUE);
+			}
+			break;
+		}
+		case WM_CLOSE:
+			EndDialog(Window, IDCANCEL);
+			return(TRUE);
+	}
+	return(FALSE);
+}
+
+void OpenTvSettings(HWND Owner)
+{
+	static BOOL IsOpen = FALSE;
+	if (IsOpen)
+	{
+		return;
+	}
+	IsOpen = TRUE;
+	if (DialogBoxParamW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDD_TV_SETTINGS), Owner, TvSettingsCallback, 0) == -1)
+	{
+		MsgBox(L"Failed to open the TV settings! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
+	}
+	IsOpen = FALSE;
 }

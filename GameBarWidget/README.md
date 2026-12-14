@@ -1,4 +1,4 @@
-# Universal Pause Button — Xbox Game Bar widget
+# CouchSwitch — Xbox Game Bar widget
 
 This is a small [Xbox Game Bar](https://learn.microsoft.com/gaming/game-bar/) widget that
 adds a single **Pause / Resume** button to Game Bar. It lets you pause/resume with a
@@ -12,15 +12,15 @@ FSE, since it's a system-level global hotkey.)
 
 ## How it talks to the main app
 
-The main `UniversalPauseButton.exe` creates a named auto-reset event
-`Global\UniversalPauseButtonToggle` with a security descriptor that grants
+The main `CouchSwitch.exe` creates a named auto-reset event
+`Global\CouchSwitchPause` with a security descriptor that grants
 `EVENT_MODIFY_STATE` to `ALL APPLICATION PACKAGES`, so this sandboxed UWP widget can open
 and signal it (see `CreatePauseSignalEvent` in `Main.c` and the `WidgetPause` registry
 setting). When the button is pressed, the widget calls `OpenEventW` + `SetEvent`, and the
 main app's message loop toggles the pause state — exactly as if you had pressed the pause
 hotkey.
 
-**The main Universal Pause Button app must be running** (with `WidgetPause` enabled, which
+**The main CouchSwitch app must be running** (with `WidgetPause` enabled, which
 is the default) for the widget to do anything.
 
 ## Prerequisites
@@ -43,8 +43,8 @@ Studio with the classic **Universal Windows Platform development** tooling.
   - `Microsoft.Gaming.XboxGameBar`
   - `Microsoft.NETCore.UniversalWindowsPlatform`
 
-The placeholder logos in `Assets\` are plain generated PNGs — replace them with your own
-artwork if you like.
+The images in `Assets\` (and the app icon) are drawn by `..\tools\MakeIcons.ps1`; edit and
+rerun that script to change them.
 
 ## Build and sideload (command line)
 
@@ -57,7 +57,7 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 
    ```powershell
    $msbuild = "C:\Program Files (x86)\Microsoft Visual Studio\2019\Community\MSBuild\Current\Bin\MSBuild.exe"
-   $proj    = "UniversalPauseButton.Widget.csproj"
+   $proj    = "CouchSwitch.Widget.csproj"
 
    # Restore NuGet packages (first run can take several minutes).
    & $msbuild $proj /t:Restore /p:Configuration=Release /p:Platform=x64
@@ -80,7 +80,7 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 3. The signed package and its dependencies are produced under:
 
    ```
-   AppPackages\UniversalPauseButton.Widget_1.1.6.0_x64_Test\
+   AppPackages\CouchSwitch.Widget_1.1.7.0_x64_Test\
    ```
 
 4. Copy that whole `..._Test` folder to the target PC/handheld and run
@@ -92,20 +92,20 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 ## Enable the widget in Game Bar
 
 1. Open Game Bar (**Xbox button** on the controller, or **Win + G**).
-2. Open the **Widget menu** and enable **Universal Pause Button**.
+2. Open the **Widget menu** and enable **CouchSwitch**.
 3. Pin/favorite it so it is easy to reach in the Xbox full-screen experience.
 4. Focus the widget with the controller and press **A** on the **Pause / Resume** button.
 
 ## Notes
 
-- The event name `Global\UniversalPauseButtonToggle` and the state file name `state.dat`
+- The event name `Global\CouchSwitchPause` and the state file name `state.dat`
   in `MainWidget.xaml.cs` must stay in sync with `PAUSE_SIGNAL_EVENT_NAME` and
   `WIDGET_STATE_FILE_NAME` in `..\Main.h`.
 - The button reflects live state published by the app: it shows **Pause** while running,
   **Resume** (with the paused process name) while paused, and **Start** when the app isn't
   running.
 - **Start button:** when the app isn't running, pressing the button launches it through the
-  private `universalpausebutton:` URI scheme the app registers under
+  private `couchswitch:` URI scheme the app registers under
   `HKCU\Software\Classes`. Because the app registers that scheme on startup, the app must
   have run at least once on the desktop before the widget can relaunch it.
 - **How state is shared:** a non-elevated desktop process cannot create a `Global\`
@@ -117,3 +117,24 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
   `Package.appxmanifest` Identity Name, update that constant too.
 - This widget only sends a *toggle*; the main app owns the actual pause/resume logic and
   the current paused/unpaused state.
+
+## Switch display button
+
+The second button moves the picture between the desk monitor and the TV. It signals a
+second named event, `Global\CouchSwitchDisplay`
+(`SWITCH_SIGNAL_EVENT_NAME` in `..\Main.h`), and the main app does the work: to the TV it
+turns the TV on, shows Windows on the TV only and enters Xbox Mode; to the monitor it leaves
+Xbox Mode, shows Windows on the monitor only and turns the TV off. See "TV and display
+switching" in the main README.
+
+The app publishes two more lines in `state.dat` for it: line 3 is `tv` or `monitor` (the
+screen in use, so the button can offer the other one) and line 4 is `1` while a switch is
+still running. With an app older than 1.3 those lines are missing and the button is disabled.
+
+## Looks
+
+The widget is styled after Game Bar's own: it takes its theme and background opacity from
+Game Bar (`RequestedTheme`, `RequestedOpacity`), is 320 wide like the Xbox Social and
+Achievements widgets, and uses full-width rows with an icon and a label, 4px corners and
+14px text. While something is paused the first row is filled with the accent colour. On a
+Chinese system the texts are shown in Chinese.

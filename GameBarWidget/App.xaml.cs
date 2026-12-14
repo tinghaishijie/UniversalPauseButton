@@ -5,7 +5,7 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Navigation;
 
-namespace UniversalPauseButton.Widget
+namespace CouchSwitch.Widget
 {
     /// <summary>
     /// Minimal Xbox Game Bar widget host. Game Bar activates the widget through the
@@ -50,7 +50,8 @@ namespace UniversalPauseButton.Widget
                     Window.Current.CoreWindow,
                     rootFrame);
 
-                rootFrame.Navigate(typeof(MainWidget));
+                // The page takes its theme and background opacity from the widget object.
+                rootFrame.Navigate(typeof(MainWidget), _widget);
 
                 Window.Current.Closed += Window_Closed;
                 Window.Current.Activate();

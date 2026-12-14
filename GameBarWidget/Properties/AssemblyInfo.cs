@@ -1,11 +1,11 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-[assembly: AssemblyTitle("UniversalPauseButton.Widget")]
-[assembly: AssemblyDescription("Xbox Game Bar widget for UniversalPauseButton")]
+[assembly: AssemblyTitle("CouchSwitch.Widget")]
+[assembly: AssemblyDescription("Xbox Game Bar widget for CouchSwitch")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("UniversalPauseButton")]
-[assembly: AssemblyProduct("UniversalPauseButton.Widget")]
+[assembly: AssemblyCompany("CouchSwitch")]
+[assembly: AssemblyProduct("CouchSwitch.Widget")]
 [assembly: AssemblyCopyright("")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
