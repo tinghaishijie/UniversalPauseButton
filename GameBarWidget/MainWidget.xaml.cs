@@ -51,9 +51,10 @@ namespace CouchSwitch.Widget
         private const string GlyphTv = "\uE7F4";       // TV
         private const string GlyphMonitor = "\uE977";  // PC
 
-        // The background colours Game Bar's own widgets sit on.
-        private static readonly SolidColorBrush DarkBackground = new SolidColorBrush(Color.FromArgb(255, 38, 38, 38));
-        private static readonly SolidColorBrush LightBackground = new SolidColorBrush(Color.FromArgb(255, 219, 219, 219));
+        // The panel colour Game Bar's own widgets sit on. Dark is measured from Game Bar
+        // 7.326 (#25282C); light mirrors it.
+        private static readonly SolidColorBrush DarkBackground = new SolidColorBrush(Color.FromArgb(255, 37, 40, 44));
+        private static readonly SolidColorBrush LightBackground = new SolidColorBrush(Color.FromArgb(255, 241, 242, 244));
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern IntPtr OpenEventW(uint dwDesiredAccess, bool bInheritHandle, string lpName);
@@ -161,18 +162,22 @@ namespace CouchSwitch.Widget
             ApplyPausedLook();
         }
 
-        // While something is paused the first row is filled with the accent colour, the
-        // way Game Bar marks a control that is "on".
+        // While something is paused the first row is drawn inverted (light with dark text
+        // in the dark theme), the way Game Bar draws a control that is "on".
         private void ApplyPausedLook()
         {
             if (_paused)
             {
-                PauseButton.Background = new SolidColorBrush((Color)Application.Current.Resources["SystemAccentColor"]);
-                PauseButton.Foreground = new SolidColorBrush(Colors.White);
+                string theme = this.RequestedTheme == ElementTheme.Light ? "Light" : "Dark";
+                var colours = (ResourceDictionary)this.Resources.ThemeDictionaries[theme];
+                PauseButton.Background = (Brush)colours["RowOnFill"];
+                PauseButton.BorderBrush = (Brush)colours["RowOnStroke"];
+                PauseButton.Foreground = (Brush)colours["RowOnText"];
             }
             else
             {
                 PauseButton.ClearValue(Control.BackgroundProperty);
+                PauseButton.ClearValue(Control.BorderBrushProperty);
                 PauseButton.ClearValue(Control.ForegroundProperty);
             }
         }

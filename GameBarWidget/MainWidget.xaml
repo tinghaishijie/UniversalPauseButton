@@ -4,52 +4,59 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Background="Transparent">
 
-    <!-- Styled after Game Bar's own widgets: Game Bar's theme and background opacity,
-         full-width rows with an icon and a label, 4px corners, 14px text, and a quiet
-         one-line status underneath. Colours come from theme dictionaries so the widget
-         follows Game Bar when it switches between dark and light. -->
+    <!-- Matched against Game Bar's own widgets (measured on Game Bar 7.326 in compact
+         mode, dark theme): panel #25282C, 24px side margins, full-width 48px buttons
+         with a centred icon and label, 6px corners, 18px text, #3E434B fill with a
+         #6B7584 outline, 16px between rows, and #B2B3B5 secondary text. A control that
+         is "on" is drawn light with dark text. The light theme values mirror these. -->
     <Page.Resources>
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="RowFill" Color="#14FFFFFF" />
-                    <SolidColorBrush x:Key="RowStroke" Color="#12FFFFFF" />
-                    <SolidColorBrush x:Key="SecondaryText" Color="#C8FFFFFF" />
+                    <SolidColorBrush x:Key="RowFill" Color="#FF3E434B" />
+                    <SolidColorBrush x:Key="RowStroke" Color="#FF6B7584" />
+                    <SolidColorBrush x:Key="RowOnFill" Color="#FFD2D5DA" />
+                    <SolidColorBrush x:Key="RowOnStroke" Color="#FFF0F1F3" />
+                    <SolidColorBrush x:Key="RowOnText" Color="#FF1A1B1E" />
+                    <SolidColorBrush x:Key="SecondaryText" Color="#FFB2B3B5" />
                     <!-- Lightweight styling: the stock Button template reads these. -->
-                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#22FFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0CFFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#0AFFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#1CFFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#12FFFFFF" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FF4A505A" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF343940" />
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#FF2E3237" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FF8A94A4" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FF6B7584" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#FF3E434B" />
                     <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
-                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#C8FFFFFF" />
-                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5CFFFFFF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FFD2D5DA" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FF7A7E85" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="RowFill" Color="#B3FFFFFF" />
-                    <SolidColorBrush x:Key="RowStroke" Color="#14000000" />
-                    <SolidColorBrush x:Key="SecondaryText" Color="#9E000000" />
-                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#80F9F9F9" />
-                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#4DF9F9F9" />
-                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#4DF9F9F9" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#1C000000" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#14000000" />
-                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#0F000000" />
-                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#E4000000" />
-                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#9E000000" />
-                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#5C000000" />
+                    <SolidColorBrush x:Key="RowFill" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="RowStroke" Color="#FFB4BAC4" />
+                    <SolidColorBrush x:Key="RowOnFill" Color="#FF2B2F36" />
+                    <SolidColorBrush x:Key="RowOnStroke" Color="#FF1A1B1E" />
+                    <SolidColorBrush x:Key="RowOnText" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="SecondaryText" Color="#FF5C6068" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFF7F8FA" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFE4E7EB" />
+                    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="#FFE9EBEE" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#FF8A94A4" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#FFB4BAC4" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="#FFD5D9DF" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FF1A1B1E" />
+                    <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#FF3E434B" />
+                    <SolidColorBrush x:Key="ButtonForegroundDisabled" Color="#FF9AA0A9" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
             <Style x:Key="RowButton" TargetType="Button">
                 <Setter Property="HorizontalAlignment" Value="Stretch" />
-                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
-                <Setter Property="Height" Value="44" />
-                <Setter Property="Padding" Value="14,0,14,0" />
-                <Setter Property="CornerRadius" Value="4" />
-                <Setter Property="FontSize" Value="14" />
+                <Setter Property="Height" Value="48" />
+                <Setter Property="Padding" Value="16,0,16,0" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="FontSize" Value="18" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="Background" Value="{ThemeResource RowFill}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource RowStroke}" />
@@ -59,8 +66,7 @@
 
             <Style x:Key="RowIcon" TargetType="FontIcon">
                 <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
-                <Setter Property="FontSize" Value="16" />
-                <Setter Property="Width" Value="20" />
+                <Setter Property="FontSize" Value="20" />
             </Style>
         </ResourceDictionary>
     </Page.Resources>
@@ -70,7 +76,7 @@
              the buttons stay fully readable. -->
         <Border x:Name="BackgroundLayer" />
 
-        <Grid Padding="12,12,12,10" RowSpacing="8" XYFocusKeyboardNavigation="Enabled">
+        <Grid Padding="24,8,24,20" RowSpacing="16" XYFocusKeyboardNavigation="Enabled">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -78,7 +84,7 @@
             </Grid.RowDefinitions>
 
             <Button x:Name="PauseButton" Grid.Row="0" Style="{StaticResource RowButton}" Click="PauseButton_Click">
-                <StackPanel Orientation="Horizontal" Spacing="12">
+                <StackPanel Orientation="Horizontal" Spacing="10">
                     <FontIcon x:Name="ButtonIcon" Style="{StaticResource RowIcon}" Glyph="&#xE769;" />
                     <TextBlock x:Name="ButtonText" Text="Pause" VerticalAlignment="Center" />
                 </StackPanel>
@@ -87,7 +93,7 @@
             <!-- Moves the picture between the desk monitor and the TV. Going to the TV also
                  enters Xbox Mode and turns the TV on; going back leaves it and turns the TV off. -->
             <Button x:Name="SwitchButton" Grid.Row="1" Style="{StaticResource RowButton}" Click="SwitchButton_Click">
-                <StackPanel Orientation="Horizontal" Spacing="12">
+                <StackPanel Orientation="Horizontal" Spacing="10">
                     <FontIcon x:Name="SwitchIcon" Style="{StaticResource RowIcon}" Glyph="&#xE7F4;" />
                     <TextBlock x:Name="SwitchText" Text="Switch to TV" VerticalAlignment="Center" />
                 </StackPanel>
@@ -95,8 +101,7 @@
 
             <TextBlock x:Name="StatusText"
                        Grid.Row="2"
-                       Margin="2,2,2,0"
-                       FontSize="12"
+                       FontSize="15"
                        Foreground="{ThemeResource SecondaryText}"
                        TextWrapping="Wrap"
                        MaxLines="2"
