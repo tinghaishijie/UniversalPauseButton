@@ -75,6 +75,7 @@ typedef struct _CONFIG
 	u32 SteamSelectKeys;   // The controller's View ("Select") button opens Steam's Big Picture menus. See SteamKeys.h.
 	u32 SteamHideXboxButton;   // Steam does not see the Xbox button, which then only opens Game Bar. See SteamKeys.h.
 	u32 BtControllerWake;      // A controller paired over Bluetooth may wake the PC from sleep. See BtWake.h.
+	u32 XboxModeSkipRestartPrompt;   // Windows enters Xbox Mode without asking to restart first. See Display.h.
 	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
 	TV_CONFIG Tv;
 } CONFIG;

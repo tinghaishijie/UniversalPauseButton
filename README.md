@@ -50,6 +50,7 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | The controller's Select button opens Steam's Big Picture menus (see below). |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | Steam does not see the Xbox button, so it only opens Game Bar (see below). |
 | `BtControllerWake` | DWORD | `0` | 0–1 | A controller paired over Bluetooth may wake the PC from sleep (see below). |
+| `XboxModeSkipRestartPrompt` | DWORD | `0` | 0–1 | Windows enters Xbox Mode without asking to restart first (see below). |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -109,6 +110,12 @@ Steam still reads the Xbox button itself and opens its own menu or overlay on to
 After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the next controller press. To turn that off, open `steam://devmode/enable`, then in Steam go to Settings → Developer → Steam Input and switch off *Keyboard Glyphs*.
 
 The Select button feature works with XInput controllers. In Xbox Mode Windows shows a background program a controller with every button released, so the button is read from the controller's Raw Input reports as well as through XInput. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front or when Steam is not running. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
+
+## Entering Xbox Mode without the restart prompt
+
+With *Enter Xbox mode on startup* switched on in Windows Settings, Windows asks every time Xbox Mode is entered from the desktop whether to restart first to improve performance, and waits for an answer. That stops the switch to the TV halfway. Turn on **Enter Xbox Mode right away** in Settings (`XboxModeSkipRestartPrompt`, off by default) and Windows goes straight into Xbox Mode, as if you had chosen not to restart. Booting straight into Xbox Mode is not affected.
+
+Windows keeps its answers to these prompts in `HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults`; the setting stores the answer "enter without restarting" (`EnterGamingPostureConfirmation` = 2) there and removes it when turned off. An answer already stored there shows the setting as on. Microsoft does not document this, so a Windows update may change it; it was found in Windows 11 build 26300.
 
 ## Waking the PC with a Bluetooth controller
 
@@ -175,6 +182,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | 用手柄的 Select 键打开 Steam 大屏幕模式的菜单（见下文）。 |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | 让 Steam 读不到 Xbox 键，Xbox 键只打开 Game Bar（见下文）。 |
 | `BtControllerWake` | DWORD | `0` | 0–1 | 允许用蓝牙配对的手柄把电脑从睡眠中唤醒（见下文）。 |
+| `XboxModeSkipRestartPrompt` | DWORD | `0` | 0–1 | 进入 Xbox 模式时 Windows 不再询问是否先重启（见下文）。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
@@ -230,6 +238,12 @@ Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或�
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
 Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台程序的手柄状态里所有按键都是松开的，所以除了 XInput，程序还会从手柄的 Raw Input 报告里读这个键。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台或 Steam 没有运行时不发送任何按键。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
+
+## 进入 Xbox 模式时不弹重启提示
+
+在 Windows 设置里打开“开机进入 Xbox 模式”之后，每次从桌面进入 Xbox 模式，Windows 都会先问要不要重启以提高性能，并且一直等你回答，切换到电视的过程就卡在半路。在 Settings 里打开 **Enter Xbox Mode right away**（`XboxModeSkipRestartPrompt`，默认关闭），Windows 就直接进入 Xbox 模式，相当于你选了“不重启”。开机直接进入 Xbox 模式不受影响。
+
+Windows 把这类提示的答案存在 `HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults` 里；这个开关在那里写入“不重启直接进入”的答案（`EnterGamingPostureConfirmation` = 2），关闭时删除。那里已经存有这个答案时，开关显示为打开。微软没有公开这个机制，Windows 更新之后可能失效；它是在 Windows 11 build 26300 上找到的。
 
 ## 用蓝牙手柄唤醒电脑
 
