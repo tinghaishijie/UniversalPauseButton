@@ -422,6 +422,31 @@ BOOL SteamKeysStart(void)
 	return(TRUE);
 }
 
+DWORD SteamKeysConnectedPads(void)
+{
+	wchar_t Fake[MAX_PATH];
+	DWORD Slots = 0;
+
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		// For the tests: the stand-in controller is switched on by creating its file.
+		return(GetFileAttributesW(Fake) != INVALID_FILE_ATTRIBUTES ? 1 : 0);
+	}
+	if (!ResolveXInput())
+	{
+		return(0);
+	}
+	for (DWORD i = 0; i < XUSER_MAX_COUNT; i++)
+	{
+		XINPUT_STATE State = { 0 };
+		if (gGetState(i, &State) == ERROR_SUCCESS)
+		{
+			Slots |= 1u << i;
+		}
+	}
+	return(Slots);
+}
+
 void SteamKeysEnable(BOOL Enabled)
 {
 	if (Enabled)

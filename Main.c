@@ -24,6 +24,7 @@
 #include "resource.h"
 #include "Settings.h"
 #include "SteamKeys.h"
+#include "BtWake.h"
 
 #pragma comment(lib, "shlwapi.lib")
 
@@ -74,6 +75,14 @@ typedef struct _TV_JOB
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
 BOOL gTvFollowsPc = FALSE;          // Decided at suspend: does this sleep/wake involve the TV?
 BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wake; act once.
+
+// Windows does not count a controller as a person at the PC. So after a wake that it calls
+// unattended, a worker watches for a controller that comes on - most likely the one that
+// woke the PC - and reports it with this message. WParam: which wake it was watching.
+#define WM_APP_CONTROLLER (WM_APP + 4)
+#define CONTROLLER_WATCH_MS 120000  // As long as Windows waits before it sleeps again.
+volatile LONG gWakeCount = 0;       // Counts sleeps, so that a watcher of an earlier wake stops.
+BOOL gControllerWatched = FALSE;    // This wake already has its watcher.
 volatile LONG gSwitchBusy = 0;      // A monitor <-> TV switch is in progress.
 
 
@@ -224,6 +233,18 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
+	if (gConfig.BtControllerWake)
+	{
+		// Pairing the controller again or a Windows update can undo this without a word.
+		BT_WAKE_STATE BtState;
+		BtWakeQuery(&BtState);
+		if (BtState.Armed == 0)
+		{
+			wchar_t Text[160];
+			BtWakeDescribe(&BtState, Text, _countof(Text));
+			TvLog(L"Bluetooth controller wake is on, but no controller can wake the PC right now. %s", Text);
+		}
+	}
 
 	// Booted moments ago (rather than started by hand later): bring the TV up with the PC.
 	// COUCHSWITCH_TEST_BOOT=1 lets the tests exercise this path without rebooting.
@@ -1139,6 +1160,14 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.SteamHideXboxButton
 		},
+		{
+			.Name = L"BtControllerWake",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 0 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.BtControllerWake
+		},
 	};
 	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
@@ -1351,6 +1380,7 @@ static const SETTING_FIELD gSettingFields[] = {
 	SETTING_FIELD_ENTRY(Autostart, IDC_AUTOSTART),
 	SETTING_FIELD_ENTRY(SteamSelectKeys, IDC_STEAM_SELECT),
 	SETTING_FIELD_ENTRY(SteamHideXboxButton, IDC_STEAM_XBOX),
+	SETTING_FIELD_ENTRY(BtControllerWake, IDC_BT_WAKE),
 	SETTING_FIELD_ENTRY(PauseKey, 0),
 	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
 };
@@ -1475,6 +1505,28 @@ BOOL SaveSettings(const CONFIG* Config)
 	if (Result != ERROR_SUCCESS)
 	{
 		goto Failed;
+	}
+	if (Config->BtControllerWake || gConfig.BtControllerWake)
+	{
+		// Last, because it cannot be taken back without asking for administrator rights
+		// again. Done when the setting changes, and also while it stays on if something is
+		// left to do: the wake switch can only be turned on after the restart that the list
+		// needs. Nothing is touched while the setting is off and stays off.
+		BT_WAKE_STATE BtState;
+		BtWakeQuery(&BtState);
+		if (BtWakeNeedsChange(&BtState, Config->BtControllerWake))
+		{
+			Operation = L"turn Bluetooth controller wake on or off (it needs administrator rights)";
+			Result = BtWakeChange(Config->BtControllerWake, gSettingsWindow);
+			if (Result == ERROR_SUCCESS_REBOOT_REQUIRED)
+			{
+				Result = ERROR_SUCCESS;   // The settings window says that a restart is needed.
+			}
+			if (Result != ERROR_SUCCESS)
+			{
+				goto Failed;
+			}
+		}
 	}
 
 	if (HotkeyPrepared)
@@ -1608,6 +1660,19 @@ static BOOL ReadSettingsControls(HWND Window, CONFIG* Config)
 	return(TRUE);
 }
 
+// Next to the Bluetooth box: what Windows currently does about it (nothing while it is off).
+static void ShowBtWakeStatus(HWND Window)
+{
+	wchar_t Text[160] = L"";
+	if (gConfig.BtControllerWake)
+	{
+		BT_WAKE_STATE State;
+		BtWakeQuery(&State);
+		BtWakeDescribe(&State, Text, _countof(Text));
+	}
+	SetDlgItemTextW(Window, IDC_BT_WAKE_STATUS, Text);
+}
+
 INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
 {
 	UNREFERENCED_PARAMETER(LParam);
@@ -1648,6 +1713,7 @@ INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPAR
 			CheckDlgButton(Window, IDC_MOD_WIN, gConfig.PauseKeyModifiers & MOD_WIN ? BST_CHECKED : BST_UNCHECKED);
 			SetDlgItemTextW(Window, IDC_PROCESS_NAME, gConfig.ProcessNameToPause);
 			SendDlgItemMessageW(Window, IDC_PROCESS_NAME, EM_SETLIMITTEXT, _countof(gConfig.ProcessNameToPause) - 1, 0);
+			ShowBtWakeStatus(Window);
 			return(TRUE);
 		}
 		case WM_COMMAND:
@@ -1664,6 +1730,7 @@ INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPAR
 					if (ReadSettingsControls(Window, &Config) && SaveSettings(&Config))
 					{
 						SetDlgItemTextW(Window, IDC_SETTINGS_STATUS, L"Saved. All changes are active.");
+						ShowBtWakeStatus(Window);
 						if (LOWORD(WParam) == IDOK) DestroyWindow(Window);
 					}
 					return(TRUE);
@@ -1716,6 +1783,9 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		case WM_APP_TV_STATE:
 			// A TV worker finished (for example a screen switch): tell the widget.
 			UpdateWidgetState();
+			break;
+		case WM_APP_CONTROLLER:
+			TvHandleControllerAfterWake((LONG)WParam);
 			break;
 		case WM_DISPLAYCHANGE:
 			// The set of screens changed, so the widget's "Switch to ..." label may be stale.
@@ -1943,6 +2013,8 @@ void StartTvJob(int Kind)
 void TvHandleSuspend(void)
 {
 	gTvResumeHandled = FALSE;
+	InterlockedIncrement(&gWakeCount);   // Stops a watcher left over from the last wake.
+	gControllerWatched = FALSE;
 	// The guard only covers a stream that is running; that ends with the sleep.
 	TvStreamClear();
 	gTvFollowsPc = TvAutomationAllowed(&gConfig.Tv);
@@ -1963,6 +2035,42 @@ void TvHandleSuspend(void)
 	}
 }
 
+// Waits, after a wake that Windows calls unattended, for a controller to come on. One that
+// was on all along (a wired one, say) says nothing about a person being there.
+static DWORD WINAPI ControllerWatchThread(LPVOID Parameter)
+{
+	LONG Wake = (LONG)(LONG_PTR)Parameter;
+	DWORD Before = SteamKeysConnectedPads();
+	ULONGLONG Deadline = GetTickCount64() + CONTROLLER_WATCH_MS;
+
+	while (gWakeCount == Wake && GetTickCount64() < Deadline)
+	{
+		Sleep(500);
+		DWORD Now = SteamKeysConnectedPads();
+		if ((Now & ~Before) != 0)
+		{
+			PostMessageW(gMainWindow, WM_APP_CONTROLLER, (WPARAM)Wake, 0);
+			break;
+		}
+		Before &= Now;   // One that went away and comes back counts as coming on.
+	}
+	return(0);
+}
+
+// A controller came on after an unattended wake: treat it like the key press or mouse move
+// that Windows would have reported itself.
+void TvHandleControllerAfterWake(LONG Wake)
+{
+	if (Wake != gWakeCount || gTvResumeHandled)
+	{
+		return;   // The PC has slept again since, or Windows noticed the person after all.
+	}
+	TvLog(L"A controller came on after the wake: someone is there.");
+	// Without a key press or mouse move Windows goes back to sleep after two minutes.
+	SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+	TvHandleResume(TRUE);
+}
+
 // Windows sends PBT_APMRESUMEAUTOMATIC on every wake, and PBT_APMRESUMESUSPEND as well
 // once it knows a person is there (they pressed a key, moved the mouse, used the power
 // button). A wake by the network or a timer - Wake-on-LAN for a stream, say - gets only
@@ -1978,6 +2086,16 @@ void TvHandleResume(BOOL ByUser)
 		if (gTvFollowsPc)
 		{
 			TvLog(L"PC woke without a person present (network or timer); TV left off for now.");
+			if (gConfig.Tv.OnOnResume && !gControllerWatched)
+			{
+				// A wake by a controller looks the same to Windows. Watch for one.
+				HANDLE Thread = CreateThread(NULL, 0, ControllerWatchThread, (LPVOID)(LONG_PTR)gWakeCount, 0, NULL);
+				if (Thread != NULL)
+				{
+					gControllerWatched = TRUE;
+					CloseHandle(Thread);
+				}
+			}
 		}
 		return;   // Not handled yet: the "person is there" message may still come.
 	}
@@ -2091,7 +2209,8 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_IMPORT
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_IMPORT,
+		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE
 	};
 	static const struct { const wchar_t* Name; int Command; } Commands[] = {
 		{ L"--tv-on", CMD_TV_ON },
@@ -2109,6 +2228,9 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
 		{ L"--tv-import", CMD_IMPORT },
+		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
+		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
+		{ L"--bt-wake-disable", CMD_BT_WAKE_DISABLE },
 	};
 
 	int Command = -1;
@@ -2127,6 +2249,27 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	if (Command < 0)
 	{
 		return(FALSE);
+	}
+
+	if (Command == CMD_BT_WAKE_STATUS)
+	{
+		// Read-only: what Windows currently does about Bluetooth controllers and wake.
+		BT_WAKE_STATE State;
+		wchar_t Text[160];
+		BtWakeQuery(&State);
+		BtWakeDescribe(&State, Text, _countof(Text));
+		TvLog(L"Bluetooth controller wake: %s (on the list: %s; controllers paired: %lu, known to Windows: %lu, allowed to wake: %lu, switch on: %lu, switch can be turned on now: %lu)",
+			Text, State.ListInstalled ? L"yes" : L"no", State.Paired, State.Present, State.Capable, State.Armed, State.Switchable);
+		*ExitCode = State.Armed > 0 ? 0 : 1;
+		return(TRUE);
+	}
+	if (Command == CMD_BT_WAKE_ENABLE || Command == CMD_BT_WAKE_DISABLE)
+	{
+		// What the Settings window runs with administrator rights. It is about Windows, not
+		// about this app's settings, so those are not loaded: the administrator may be
+		// another account. The exit code is the result that BtWakeChange hands back.
+		*ExitCode = (int)BtWakeApply(Command == CMD_BT_WAKE_ENABLE);
+		return(TRUE);
 	}
 
 	*ExitCode = 1;
