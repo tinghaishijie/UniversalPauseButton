@@ -29,7 +29,7 @@ The Settings window edits **all 9 options** listed below, including automatic pa
 
 Run `CouchSwitch.exe --settings` to open Settings directly. Running the executable again while it is already running also opens its existing Settings window, even with the tray icon disabled. Normal startup remains in the background.
 
-Windows startup uses the current user's Run key (no administrator rights needed). In Xbox Mode / FSE, Windows may defer classic startup apps until you enter the desktop; this option does not configure FSE's separate launch-at-sign-in list.
+Windows startup uses the current user's Run key (no administrator rights needed). Xbox Mode (the full screen experience) starts such an entry at sign-in only if it is switched on in its own startup list, and otherwise waits until you leave for the desktop, so this option switches CouchSwitch on in that list as well (and takes it out again when turned off). If you later switch CouchSwitch off in Xbox Mode's list yourself, that is left alone until you turn this option off and on again.
 
 To run the interactive settings smoke test, first exit the app, then run `powershell -NoProfile -File .\tests\Settings.Smoke.ps1`. It exercises saving all options, validation, live hotkey/widget/startup changes, cancel, persistence, and reopening without a tray icon. A temporary isolated test process (built with Windows' .NET Framework compiler) checks simulated sleep/wake and manual pause/resume without suspending your apps or putting the PC to sleep. The test restores the original app settings and startup registration afterward.
 
@@ -46,7 +46,7 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `ProcessNameToPause` | String | `""` | — | Always pause this process by name (e.g. `game.exe`), ignoring the foreground window. First match only. |
 | `PauseOnSleep` | DWORD | `1` | 0–1 | Auto-pause when the PC sleeps and auto-resume on wake. |
 | `WidgetPause` | DWORD | `1` | 0–1 | Create the shared event (`Global\CouchSwitchPause`) the Game Bar widget uses. |
-| `Autostart` | DWORD | `0` | 0–1 | Register in the per-user Run key to launch at sign-in. |
+| `Autostart` | DWORD | `0` | 0–1 | Register in the per-user Run key, and in Xbox Mode's startup list, to launch at sign-in. |
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | The controller's Select button opens Steam's Big Picture menus (see below). |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | Steam does not see the Xbox button, so it only opens Game Bar (see below). |
 
@@ -141,7 +141,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 运行 `CouchSwitch.exe --settings` 可以直接打开设置。程序已运行时，再次运行 exe 会打开已有实例的设置窗口，即使关闭了托盘图标也可以找回设置。普通启动仍为后台运行。
 
-开机启动使用当前用户的 Run 注册表项，不需要管理员权限。在 Xbox 模式 / FSE 下，Windows 可能等到进入桌面才启动传统程序；此选项不会修改 FSE 自己的登录启动列表。
+开机启动使用当前用户的 Run 注册表项，不需要管理员权限。Xbox 模式（全屏体验）只会在登录时启动它自己的启动列表里开着的项目，其余的要等你退回桌面才启动，所以这个选项会同时把 CouchSwitch 在那个列表里打开（关闭选项时再移除）。之后如果你自己在 Xbox 模式的列表里把 CouchSwitch 关掉，程序不会再去改它，除非你把这个选项关掉再重新打开。
 
 ### 注册表设置
 
@@ -156,7 +156,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `ProcessNameToPause` | 字符串 | `""` | — | 始终按名字暂停该进程（如 `game.exe`），忽略前台窗口；只匹配第一个。 |
 | `PauseOnSleep` | DWORD | `1` | 0–1 | 睡眠时自动暂停、唤醒时自动恢复。 |
 | `WidgetPause` | DWORD | `1` | 0–1 | 创建 Game Bar 小组件所用的共享事件（`Global\CouchSwitchPause`）。 |
-| `Autostart` | DWORD | `0` | 0–1 | 写入当前用户的 Run 键，登录时自动启动。 |
+| `Autostart` | DWORD | `0` | 0–1 | 写入当前用户的 Run 键和 Xbox 模式的启动列表，登录时自动启动。 |
 | `SteamSelectKeys` | DWORD | `0` | 0–1 | 用手柄的 Select 键打开 Steam 大屏幕模式的菜单（见下文）。 |
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | 让 Steam 读不到 Xbox 键，Xbox 键只打开 Game Bar（见下文）。 |
 
