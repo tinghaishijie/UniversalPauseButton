@@ -85,6 +85,29 @@ volatile LONG gWakeCount = 0;       // Counts sleeps, so that a watcher of an ea
 BOOL gControllerWatched = FALSE;    // This wake already has its watcher.
 volatile LONG gSwitchBusy = 0;      // A monitor <-> TV switch is in progress.
 
+// The widget's TV volume row. Each press sets one of these events. The presses are
+// counted here and sent to the TV one after the other by a single worker, so that a
+// button held down never has several requests racing each other.
+enum { VOLUME_EVENT_DOWN, VOLUME_EVENT_UP, VOLUME_EVENT_MUTE, VOLUME_EVENT_COUNT };
+enum { VOLUME_KIND_STEP, VOLUME_KIND_MUTE };
+#define VOLUME_MAX_PENDING 10       // Presses that may wait for the TV; more are dropped.
+HANDLE gVolumeEvents[VOLUME_EVENT_COUNT];
+volatile LONG gVolumeSteps = 0;     // Steps still to send: above zero is up, below is down.
+volatile LONG gMuteToggles = 0;     // Mute presses still to send.
+volatile LONG gVolumeBusy = 0;      // The volume worker is running.
+
+// What the last volume request came to, published to the widget for its status line.
+typedef struct _VOLUME_REPORT
+{
+	LONG Sequence;          // Counts the reports, so the widget can tell a new one.
+	int Kind;               // VOLUME_KIND_*
+	int Result;             // TV_OK or what went wrong.
+	int Level;              // The TV's volume afterwards, -1 if it does not say.
+	int Muted;              // 1 muted, 0 not, -1 if it does not say.
+} VOLUME_REPORT;
+SRWLOCK gVolumeReportLock = SRWLOCK_INIT;
+VOLUME_REPORT gVolumeReport;
+
 
 int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _In_ PWSTR CmdLine, _In_ int CmdShow)
 {	
@@ -216,6 +239,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	{
 		gPauseSignalEvent = CreatePauseSignalEvent();
 		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
+		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 		UpdateWidgetState();
 	}
@@ -319,7 +343,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		DWORD HandleCount = 0;
 		DWORD PauseIndex = MAXDWORD;
 		DWORD SwitchIndex = MAXDWORD;
-		HANDLE WaitHandles[2];
+		DWORD VolumeIndex[VOLUME_EVENT_COUNT];
+		HANDLE WaitHandles[2 + VOLUME_EVENT_COUNT];
 		if (gPauseSignalEvent != NULL)
 		{
 			PauseIndex = HandleCount;
@@ -329,6 +354,15 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		{
 			SwitchIndex = HandleCount;
 			WaitHandles[HandleCount++] = gSwitchSignalEvent;
+		}
+		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
+		{
+			VolumeIndex[i] = MAXDWORD;
+			if (gVolumeEvents[i] != NULL)
+			{
+				VolumeIndex[i] = HandleCount;
+				WaitHandles[HandleCount++] = gVolumeEvents[i];
+			}
 		}
 
 		DWORD Timeout = INFINITE;
@@ -340,6 +374,15 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 
 		DWORD WaitResult = MsgWaitForMultipleObjectsEx(HandleCount, WaitHandles, Timeout,
 			QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+
+		int VolumeSignal = -1;
+		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
+		{
+			if (VolumeIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + VolumeIndex[i])
+			{
+				VolumeSignal = i;
+			}
+		}
 
 		if (WaitResult == WAIT_OBJECT_0 + HandleCount)
 		{
@@ -376,6 +419,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			// The widget's other button: move the picture between the monitor and the TV.
 			DbgPrint(L"Switch-display signal received from Game Bar widget.");
 			StartTvJob(TV_JOB_SWITCH_TOGGLE);
+		}
+		else if (VolumeSignal >= 0)
+		{
+			// The widget's volume row: one step down or up, or mute on or off.
+			HandleVolumeSignal(VolumeSignal);
 		}
 		else if (WaitResult == WAIT_FAILED)
 		{
@@ -435,6 +483,7 @@ Exit:
 		CloseHandle(gSwitchSignalEvent);
 		gSwitchSignalEvent = NULL;
 	}
+	CloseVolumeSignalEvents();
 	if (gMainWindow != NULL)
 	{
 		DestroyWindow(gMainWindow);
@@ -949,6 +998,7 @@ static BOOL GetWidgetStateFilePath(wchar_t* PathOut, size_t PathOutCount)
 // reflect them. Writes a tiny UTF-16 file into the widget package's LocalState folder:
 //   line 1: "0" (running) or "1" (paused)
 //   line 2: the paused process's executable name (empty when running)
+//   lines 3 to 6: the screen in use and the TV volume row, described below
 // The widget reads this via ApplicationData.Current.LocalFolder. Safe to call anytime;
 // silently does nothing if the widget package isn't installed.
 void UpdateWidgetState(void)
@@ -966,27 +1016,45 @@ void UpdateWidgetState(void)
 
 	// Line 3 tells the widget which screen is in use ("tv" or "monitor") so its second
 	// button can offer the other one; line 4 is 1 while a switch is still in progress.
-	wchar_t Contents[200];
-	int Length = swprintf_s(Contents, _countof(Contents), L"%d\n%s\n%s\n%d",
+	// Line 5 is 1 when a TV is set up, which is what the volume row needs. Line 6 is the
+	// outcome of the last volume request: its number, 0 for a volume step or 1 for mute,
+	// the result (0 is success), then the TV's volume and mute state (-1: not known).
+	AcquireSRWLockShared(&gVolumeReportLock);
+	VOLUME_REPORT Report = gVolumeReport;
+	ReleaseSRWLockShared(&gVolumeReportLock);
+
+	// Starts with the UTF-16 LE byte order mark so the widget can read it as Unicode.
+	wchar_t Contents[280];
+	int Length = swprintf_s(Contents, _countof(Contents), L"\xFEFF%d\n%s\n%s\n%d\n%d\n%ld %d %d %d %d",
 		gIsPaused ? 1 : 0, gIsPaused ? gPausedProcessName : L"",
-		DisplayTvIsOnly(&gConfig.Tv) ? L"tv" : L"monitor", gSwitchBusy ? 1 : 0);
+		DisplayTvIsOnly(&gConfig.Tv) ? L"tv" : L"monitor", gSwitchBusy ? 1 : 0,
+		TvIsConfigured(&gConfig.Tv) ? 1 : 0,
+		Report.Sequence, Report.Kind, Report.Result, Report.Level, Report.Muted);
 	if (Length < 0)
 	{
 		return;
 	}
 
-	HANDLE File = CreateFileW(FilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
-		CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	// The widget reads this file several times a second and holds it open for a moment
+	// each time, so a write that finds it in use is tried again.
+	HANDLE File = INVALID_HANDLE_VALUE;
+	for (int Attempt = 0; Attempt < 5; Attempt++)
+	{
+		File = CreateFileW(FilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+			CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (File != INVALID_HANDLE_VALUE || GetLastError() != ERROR_SHARING_VIOLATION)
+		{
+			break;
+		}
+		Sleep(5);
+	}
 	if (File == INVALID_HANDLE_VALUE)
 	{
 		DbgPrint(L"Failed to write widget state file '%s'! Error 0x%08lx", FilePath, GetLastError());
 		return;
 	}
 
-	// Write a UTF-16 LE BOM followed by the text so the widget can read it as Unicode.
-	static const unsigned char Bom[2] = { 0xFF, 0xFE };
 	DWORD Written = 0;
-	WriteFile(File, Bom, sizeof(Bom), &Written, NULL);
 	WriteFile(File, Contents, (DWORD)(Length * sizeof(wchar_t)), &Written, NULL);
 	CloseHandle(File);
 }
@@ -1624,6 +1692,7 @@ BOOL SaveSettings(const CONFIG* Config)
 		{
 			gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
 		}
+		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 	}
 	if (!Config->PauseOnSleep && gPausedBySleep && gIsPaused)
@@ -1639,6 +1708,7 @@ BOOL SaveSettings(const CONFIG* Config)
 			CloseHandle(gSwitchSignalEvent);
 			gSwitchSignalEvent = NULL;
 		}
+		CloseVolumeSignalEvents();
 		DeleteWidgetStateFile();
 	}
 	if (!Config->Debug && gConfig.Debug)
@@ -2081,6 +2151,171 @@ void StartTvJob(int Kind)
 	{
 		TvLog(L"Could not start a TV worker thread (error %lu).", GetLastError());
 		free(Job);
+		return;
+	}
+	CloseHandle(Thread);
+}
+
+// ---- TV volume from the Game Bar widget -------------------------------------
+
+void CreateVolumeSignalEvents(void)
+{
+	static const wchar_t* const Names[VOLUME_EVENT_COUNT] = {
+		VOLUME_DOWN_SIGNAL_EVENT_NAME, VOLUME_UP_SIGNAL_EVENT_NAME, MUTE_SIGNAL_EVENT_NAME };
+	for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
+	{
+		if (gVolumeEvents[i] == NULL)
+		{
+			gVolumeEvents[i] = CreateWidgetSignalEvent(Names[i]);
+		}
+	}
+}
+
+void CloseVolumeSignalEvents(void)
+{
+	for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
+	{
+		if (gVolumeEvents[i] != NULL)
+		{
+			CloseHandle(gVolumeEvents[i]);
+			gVolumeEvents[i] = NULL;
+		}
+	}
+}
+
+// Hands the outcome of a volume request to the main thread, which publishes it.
+static void ReportVolume(int Kind, int Result, int Level, int Muted)
+{
+	AcquireSRWLockExclusive(&gVolumeReportLock);
+	gVolumeReport.Sequence++;
+	gVolumeReport.Kind = Kind;
+	gVolumeReport.Result = Result;
+	gVolumeReport.Level = Level;
+	gVolumeReport.Muted = Muted;
+	ReleaseSRWLockExclusive(&gVolumeReportLock);
+	PostMessageW(gMainWindow, WM_APP_TV_STATE, 0, 0);
+}
+
+// Takes one of the waiting volume steps. Returns 1 for up, -1 for down, 0 for none.
+static LONG TakeVolumeStep(void)
+{
+	for (;;)
+	{
+		LONG Steps = gVolumeSteps;
+		if (Steps == 0)
+		{
+			return(0);
+		}
+		LONG Direction = Steps > 0 ? 1 : -1;
+		if (InterlockedCompareExchange(&gVolumeSteps, Steps - Direction, Steps) == Steps)
+		{
+			return(Direction);
+		}
+	}
+}
+
+// Sends the waiting volume presses to the TV, one request at a time, until none is left.
+static DWORD WINAPI TvVolumeThread(LPVOID Parameter)
+{
+	TV_CONFIG* Tv = (TV_CONFIG*)Parameter;
+
+	for (;;)
+	{
+		int Kind = VOLUME_KIND_MUTE;
+		int Result;
+		if (InterlockedExchange(&gMuteToggles, 0) & 1)
+		{
+			// Two presses cancel out, so only an odd number of them reaches the TV.
+			Result = TvIsConfigured(Tv) ? TvMuteToggle(Tv) : TV_ERR_CONFIG;
+		}
+		else
+		{
+			LONG Direction = TakeVolumeStep();
+			if (Direction == 0)
+			{
+				// Nothing is waiting. A press that came in just now saw this worker still
+				// marked as running and started no other, so look again after giving the
+				// mark up, and carry on if the mark can be taken back.
+				InterlockedExchange(&gVolumeBusy, 0);
+				if ((gVolumeSteps == 0 && gMuteToggles == 0) ||
+					InterlockedCompareExchange(&gVolumeBusy, 1, 0) != 0)
+				{
+					break;
+				}
+				continue;
+			}
+			Kind = VOLUME_KIND_STEP;
+			Result = TvIsConfigured(Tv) ? TvVolumeStep(Tv, Direction > 0) : TV_ERR_CONFIG;
+		}
+
+		if (Result != TV_OK)
+		{
+			// The presses still waiting would fail the same way, each after its own timeout.
+			InterlockedExchange(&gVolumeSteps, 0);
+			InterlockedExchange(&gMuteToggles, 0);
+			TvLog(L"TV volume: %s.", TvDescribeError(Result));
+			ReportVolume(Kind, Result, -1, -1);
+		}
+		else if (gVolumeSteps == 0 && gMuteToggles == 0)
+		{
+			// The last of a run of presses: ask the TV where the volume is now. A TV that
+			// leaves the sound to a soundbar does not say, and the widget copes with that.
+			// Neither does a TV in standby, which took the remote-control key and did
+			// nothing with it, so then make sure that the TV is on at all.
+			int Level = -1;
+			int Muted = -1;
+			BOOL IsOn = TRUE;
+			if (TvGetVolume(Tv, &Level, &Muted) != TV_OK && TvGetPower(Tv, &IsOn) == TV_OK && !IsOn)
+			{
+				TvLog(L"TV volume: %s.", TvDescribeError(TV_ERR_OFF));
+				ReportVolume(Kind, TV_ERR_OFF, -1, -1);
+			}
+			else
+			{
+				ReportVolume(Kind, TV_OK, Level, Muted);
+			}
+		}
+	}
+
+	free(Tv);
+	return(0);
+}
+
+// The widget asked for a volume step or for mute. Called on the main thread.
+void HandleVolumeSignal(int Which)
+{
+	if (Which == VOLUME_EVENT_MUTE)
+	{
+		InterlockedIncrement(&gMuteToggles);
+	}
+	else
+	{
+		// Only this thread adds steps, the worker only takes them away, so the limit holds.
+		LONG Direction = Which == VOLUME_EVENT_UP ? 1 : -1;
+		if (gVolumeSteps * Direction < VOLUME_MAX_PENDING)
+		{
+			InterlockedExchangeAdd(&gVolumeSteps, Direction);
+		}
+	}
+
+	if (InterlockedCompareExchange(&gVolumeBusy, 1, 0) != 0)
+	{
+		return;   // The worker is running and picks this up.
+	}
+	TV_CONFIG* Tv = (TV_CONFIG*)malloc(sizeof(TV_CONFIG));
+	HANDLE Thread = NULL;
+	if (Tv != NULL)
+	{
+		*Tv = gConfig.Tv;
+		Thread = CreateThread(NULL, 0, TvVolumeThread, Tv, 0, NULL);
+	}
+	if (Thread == NULL)
+	{
+		TvLog(L"Could not start the TV volume worker (error %lu).", GetLastError());
+		free(Tv);
+		InterlockedExchange(&gVolumeSteps, 0);
+		InterlockedExchange(&gMuteToggles, 0);
+		InterlockedExchange(&gVolumeBusy, 0);
 		return;
 	}
 	CloseHandle(Thread);

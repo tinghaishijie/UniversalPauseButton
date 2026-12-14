@@ -379,6 +379,7 @@ const wchar_t* TvDescribeError(int Result)
 		case TV_ERR_NETWORK: return(L"could not reach the TV");
 		case TV_ERR_AUTH:    return(L"the TV rejected the pre-shared key, or IP control is not enabled on the TV");
 		case TV_ERR_CONFIG:  return(L"no TV address is configured");
+		case TV_ERR_OFF:     return(L"the TV is off");
 		default:             return(L"the TV refused the request");
 	}
 }
@@ -685,6 +686,34 @@ int TvMuteToggle(const TV_CONFIG* Tv)
 		return(Result);
 	}
 	return(TvIrcc(Tv, IRCC_MUTE));
+}
+
+// Reads the volume and mute state of the TV's own speakers. Each is -1 when the TV
+// does not say, which is also what a TV that leaves the sound to a soundbar does.
+int TvGetVolume(const TV_CONFIG* Tv, int* Volume, int* Muted)
+{
+	char Response[2048];
+	*Volume = -1;
+	*Muted = -1;
+	int Result = TvCall(Tv, L"audio", "getVolumeInformation", NULL, Response, sizeof(Response), 3000);
+	if (Result != TV_OK)
+	{
+		return(Result);
+	}
+	// One entry per output; the speakers come first, and are named in case they do not.
+	const char* Speaker = strstr(Response, "\"speaker\"");
+	const char* Entry = Speaker != NULL ? Speaker : Response;
+	const char* Level = JsonValue(Entry, "volume");
+	const char* Mute = JsonValue(Entry, "mute");
+	if (Level != NULL && (*Level == '-' || (*Level >= '0' && *Level <= '9')))
+	{
+		*Volume = atoi(Level);
+	}
+	if (Mute != NULL)
+	{
+		*Muted = strncmp(Mute, "true", 4) == 0;
+	}
+	return(TV_OK);
 }
 
 // Requires the key, so it doubles as the "is the key right?" test. Model and Mac may be NULL.

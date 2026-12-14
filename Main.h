@@ -22,6 +22,12 @@
 // between the desk monitor and the TV. Must match SwitchEventName in MainWidget.xaml.cs.
 #define SWITCH_SIGNAL_EVENT_NAME L"Global\\CouchSwitchDisplay"
 
+// Three more, for the widget's TV volume row: one step down, one step up, mute on or off.
+// Must match the names in MainWidget.xaml.cs.
+#define VOLUME_DOWN_SIGNAL_EVENT_NAME L"Global\\CouchSwitchVolumeDown"
+#define VOLUME_UP_SIGNAL_EVENT_NAME L"Global\\CouchSwitchVolumeUp"
+#define MUTE_SIGNAL_EVENT_NAME L"Global\\CouchSwitchMute"
+
 // The app publishes its current pause state (and paused process name) to a small file
 // inside the Game Bar widget's own AppData LocalState folder, which the sandboxed UWP
 // widget can read via ApplicationData.Current.LocalFolder without any capability. This
@@ -108,6 +114,9 @@ BOOL SetTrayIconEnabled(BOOL Enabled);
 HANDLE CreateWidgetSignalEvent(const wchar_t* Name);
 BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode);
 void StartTvJob(int Kind);
+void CreateVolumeSignalEvents(void);
+void CloseVolumeSignalEvents(void);
+void HandleVolumeSignal(int Which);
 void TvHandleSuspend(void);
 void TvHandleResume(BOOL ByUser);
 void TvHandleControllerAfterWake(LONG Wake);

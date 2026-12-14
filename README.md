@@ -9,7 +9,7 @@ A small Windows tray app for a PC that is both a desk machine and a console on t
 - **Pause any game**, even during "un-pausable" cutscenes, with **Ctrl+Shift+P**, and automatically while the PC sleeps.
 - **Stream games** on the TV output while the TV itself stays off.
 - **Steam's menus on the Select button**, so the Xbox button can stay with Game Bar.
-- A **Game Bar widget** to pause and to switch screens with a controller.
+- A **Game Bar widget** to pause, to switch screens and to set the TV volume with a controller.
 
 CouchSwitch grew out of [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton) by Ryan Ries. Its pause feature, which suspends the foreground window's process (or a named process) with `NtSuspendProcess` and resumes it later, is still at the core.
 
@@ -86,7 +86,7 @@ Trigger it from the Game Bar widget's second button (so it works with a controll
 | --- | --- |
 | `--switch-display` / `--switch-tv` / `--switch-monitor` | Switch screens (toggle, or a specific direction) |
 | `--tv-on` / `--tv-off` / `--tv-input` | TV power; select the PC's HDMI input |
-| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar) |
+| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar). The Game Bar widget's third row does the same with a controller |
 | `--stream-start` / `--stream-end` | Stream hooks, see above |
 | `--display-check` | Dry run: logs which screens are connected and whether Windows would accept each switch |
 | `--tv-import <config.json>` | Take over the settings of the earlier standalone tool, cec-mote-win |
@@ -142,7 +142,7 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 - **暂停任意游戏**：即便是无法暂停的过场动画，按 **Ctrl+Shift+P** 即可；电脑睡眠时也会自动暂停。
 - **游戏串流**：在电视输出上串流，而电视本身保持关闭。
 - **用 Select 键打开 Steam 菜单**：把 Xbox 键留给 Game Bar。
-- **Game Bar 小组件**：用手柄暂停游戏、切换屏幕。
+- **Game Bar 小组件**：用手柄暂停游戏、切换屏幕、调电视音量。
 
 CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton)。它的暂停功能仍是核心：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。
 
@@ -215,7 +215,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | --- | --- |
 | `--switch-display` / `--switch-tv` / `--switch-monitor` | 切换屏幕（来回切，或指定方向） |
 | `--tv-on` / `--tv-off` / `--tv-input` | 电视开关机；切到电脑的 HDMI 输入 |
-| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁） |
+| `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁）。Game Bar 小组件的第三行用手柄做同样的事 |
 | `--stream-start` / `--stream-end` | 串流钩子，见上 |
 | `--display-check` | 只检查不执行：记录连接了哪些屏幕、Windows 是否接受每个方向的切换 |
 | `--tv-import <config.json>` | 接管之前的独立工具 cec-mote-win 的设置 |
