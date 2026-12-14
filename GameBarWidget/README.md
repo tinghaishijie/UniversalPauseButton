@@ -142,6 +142,18 @@ ones and have not been compared against Game Bar. While something is paused the 
 row is drawn inverted (light with dark text), like a Game Bar control that is "on". On a
 Chinese system the texts are shown in Chinese.
 
+## Controller focus
+
+Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
+focus and then forwards the key press that caused the move (2 to 6 ms later), which
+used to carry the focus on to the second row; the widget drops that one key press.
+
+To see what the widget receives, create an empty file named `focus-debug` in the widget's
+`LocalState` folder and restart the widget: focus changes and direction keys are then
+written to `focus.log` next to it. Delete the file to stop.
+
+## Updating
+
 Game Bar reads a widget's name, icon and size when Game Bar itself starts. After
 installing a new version of the widget, restart Game Bar (end `GameBar.exe`, or sign out
 and in) or it keeps showing the old name, icon and width.

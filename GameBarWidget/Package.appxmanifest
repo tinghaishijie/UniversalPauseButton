@@ -9,7 +9,7 @@
   <Identity
     Name="49ea3fb1-1591-434f-99ae-afec90b1a17c"
     Publisher="CN=UniversalPauseButton"
-    Version="1.3.0.0" />
+    Version="1.3.2.0" />
 
   <mp:PhoneIdentity PhoneProductId="49ea3fb1-1591-434f-99ae-afec90b1a17c" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
@@ -107,6 +107,17 @@
         <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetPrivate2" InterfaceId="B2F7DB8C-7540-48DA-9B46-4E60CE0D9DEB" />
         <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetPrivate3" InterfaceId="4FB89FB6-7CB8-489D-8408-2269E6C733A1" />
         <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetPrivate4" InterfaceId="5638D65A-3733-48CC-90E5-984688D62786" />
+        <!-- Added with SDK 7.3: compact mode, back button, recording. Interface IDs are
+             taken from the SDK's winmd; the list in the SDK readme repeats one ID. -->
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetPrivate5" InterfaceId="73B9289B-812C-4FA4-979B-180770DC92B3" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetPrivate6" InterfaceId="687766A8-6A24-4691-ADDC-88AA57582B47" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarAppTargetInfo2" InterfaceId="68930F3C-2FDF-44D3-A052-A417EA54CD98" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetHost7" InterfaceId="B7D246E1-F61B-43A2-9120-25D9AC31BB17" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetHost8" InterfaceId="0E4A1F7C-3D5B-4E8C-8F2A-6D9A0B2E5F7C" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetHost9" InterfaceId="BC40A15A-6961-4D04-A9CD-34680A0F5ACD" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetHost10" InterfaceId="3284F0E0-F506-481F-88D3-9DDF6C02B56B" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetRecordingHost" InterfaceId="E85FD1C6-2867-44C3-B00A-AEEBBA76E438" />
+        <Interface Name="Microsoft.Gaming.XboxGameBar.Private.IXboxGameBarWidgetRecordingResultSummaryPrivate" InterfaceId="7D701751-288D-4C6C-A466-97FBA0D21111" />
       </ProxyStub>
     </Extension>
   </Extensions>

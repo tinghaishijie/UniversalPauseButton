@@ -42,6 +42,19 @@ namespace CouchSwitch.Widget
         private const string StateFileName = "state.dat";
         private const string LaunchUri = "couchswitch:launch";
 
+        // Create this (empty) file in the widget's LocalState folder to have focus and key
+        // events written to focus.log next to it. For diagnosing controller navigation.
+        private const string FocusDebugFlagName = "focus-debug";
+        private const string FocusLogName = "focus.log";
+
+        // A focus move that follows a direction key press in this widget by no more than
+        // this is the result of that key press.
+        private const long KeyDrivenFocusMs = 150;
+
+        // Game Bar forwards the key press that brought the controller into the widget; it
+        // arrives a few milliseconds after the focus does (2 to 6 ms measured).
+        private const long EntryKeyMs = 100;
+
         private const uint EVENT_MODIFY_STATE = 0x0002;
 
         // Segoe Fluent Icons / Segoe MDL2 Assets glyphs.
@@ -76,6 +89,12 @@ namespace CouchSwitch.Widget
         private string _transientStatus;      // An error to keep on screen for a moment.
         private DateTime _transientUntil;
 
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly string _focusLogPath;   // null unless the debug flag file exists
+        private long _lastKeyDownMs = -100000;   // when a direction key was last pressed here
+        private long _enteredMs = -100000;       // when focus last came in from outside the page
+        private bool _selfFocusing;              // true while this page moves focus itself
+
         public MainWidget()
         {
             this.InitializeComponent();
@@ -93,6 +112,19 @@ namespace CouchSwitch.Widget
                 _chinese = false;
             }
 
+            try
+            {
+                string folder = ApplicationData.Current.LocalFolder.Path;
+                if (System.IO.File.Exists(System.IO.Path.Combine(folder, FocusDebugFlagName)))
+                {
+                    _focusLogPath = System.IO.Path.Combine(folder, FocusLogName);
+                }
+            }
+            catch
+            {
+                _focusLogPath = null;
+            }
+
             ApplyTheme(ElementTheme.Dark, 1.0);
 
             _timer.Interval = TimeSpan.FromMilliseconds(400);
@@ -101,11 +133,15 @@ namespace CouchSwitch.Widget
             {
                 RefreshState();
                 _timer.Start();
-                // Land keyboard focus on the first row so the controller starts on it and
-                // the focus rectangle shows (Game Bar's first focus entry otherwise doesn't).
-                FocusButtonKeyboard();
+                // No row is focused here: Game Bar gives the widget focus when the
+                // controller moves into it, and OnGettingFocus puts it on the first row.
+                LogFocus("loaded");
             };
             this.GettingFocus += OnGettingFocus;
+            // Direction keys that reach this widget: to drop the one that brought the
+            // controller in, and to tell the user's own moves between rows apart from
+            // focus changes Game Bar makes.
+            this.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(OnPreviewKeyDown), true);
             this.Unloaded += (s, e) =>
             {
                 _timer.Stop();
@@ -185,25 +221,124 @@ namespace CouchSwitch.Widget
         // ---- focus -------------------------------------------------------------
 
         /// <summary>
-        /// When focus enters the widget from outside, defer to the dispatcher and give the
-        /// first row keyboard focus so the focus rectangle shows and gamepad A can invoke it.
+        /// Keeps controller focus starting on the first row.
+        ///
+        /// When the controller moves from Game Bar's tab bar into the widget, Game Bar gives
+        /// the widget focus (it lands on the row that had it last) and then forwards the
+        /// very key press that caused the move, which would carry the focus one row further:
+        /// "down" from the tab bar ended up on the second row. So a focus change that comes
+        /// from outside the page is noted here and OnPreviewKeyDown drops the direction key
+        /// that follows it. Any focus change that is not the user moving between the rows
+        /// is also sent to the first row, with keyboard focus so the focus rectangle shows
+        /// and gamepad A invokes it.
         /// </summary>
         private void OnGettingFocus(UIElement sender, GettingFocusEventArgs args)
         {
-            var old = args.OldFocusedElement as DependencyObject;
-            bool fromOutside = old == null || !IsDescendant(old);
+            long now = _clock.ElapsedMilliseconds;
+            long sinceKey = now - _lastKeyDownMs;
+            bool byKey = sinceKey <= KeyDrivenFocusMs;
+            bool fromOutside = args.OldFocusedElement == null || !IsDescendant(args.OldFocusedElement);
+            LogFocus("getting-focus old=" + Describe(args.OldFocusedElement)
+                + " new=" + Describe(args.NewFocusedElement)
+                + " dir=" + args.Direction + " state=" + args.FocusState + " device=" + args.InputDevice
+                + " sinceKey=" + sinceKey + " outside=" + fromOutside + " self=" + _selfFocusing);
+
+            if (_selfFocusing || args.FocusState == FocusState.Pointer)
+            {
+                return;
+            }
             if (fromOutside)
             {
-                FocusButtonKeyboard();
+                _enteredMs = now;
             }
+            else if (byKey)
+            {
+                // The user moved between the rows. One key press explains one focus move.
+                _lastKeyDownMs = -100000;
+                return;
+            }
+
+            if (!ReferenceEquals(args.NewFocusedElement, PauseButton))
+            {
+                _selfFocusing = true;
+                try
+                {
+                    bool redirected = ReferenceEquals(args.OldFocusedElement, PauseButton)
+                        ? args.TryCancel()
+                        : args.TrySetNewFocusedElement(PauseButton);
+                    LogFocus("sent to first row: " + redirected);
+                }
+                catch (Exception ex)
+                {
+                    LogFocus("redirect failed: " + ex.Message);
+                }
+                finally
+                {
+                    _selfFocusing = false;
+                }
+            }
+            FocusButtonKeyboard();
         }
 
         private void FocusButtonKeyboard()
         {
             var ignore = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
             {
+                _selfFocusing = true;
                 try { PauseButton.Focus(FocusState.Keyboard); } catch { }
+                finally { _selfFocusing = false; }
             });
+        }
+
+        private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            // The D-pad and the left stick arrive as the arrow keys. Other keys do not
+            // move focus (and some controllers send trigger presses continuously).
+            if (e.Key != VirtualKey.Up && e.Key != VirtualKey.Down &&
+                e.Key != VirtualKey.Left && e.Key != VirtualKey.Right)
+            {
+                return;
+            }
+
+            long now = _clock.ElapsedMilliseconds;
+            if (now - _enteredMs <= EntryKeyMs)
+            {
+                // The key press that brought the controller into the widget: it has done
+                // its job, so it must not also move the focus on to the next row.
+                _enteredMs = -100000;
+                e.Handled = true;
+                LogFocus("key " + e.Key + " (original " + e.OriginalKey + ") dropped: it brought the focus in");
+                return;
+            }
+            _lastKeyDownMs = now;
+            LogFocus("key " + e.Key + " (original " + e.OriginalKey + ")");
+        }
+
+        private static string Describe(DependencyObject element)
+        {
+            if (element == null)
+            {
+                return "(none)";
+            }
+            var named = element as FrameworkElement;
+            return named != null && !string.IsNullOrEmpty(named.Name) ? named.Name : element.GetType().Name;
+        }
+
+        /// <summary>Appends a line to focus.log, only when the debug flag file exists.</summary>
+        private void LogFocus(string message)
+        {
+            if (_focusLogPath == null)
+            {
+                return;
+            }
+            try
+            {
+                System.IO.File.AppendAllText(_focusLogPath,
+                    DateTime.Now.ToString("HH:mm:ss.fff") + " " + message + "\r\n");
+            }
+            catch
+            {
+            }
         }
 
         private bool IsDescendant(DependencyObject node)
