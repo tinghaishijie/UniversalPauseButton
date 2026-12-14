@@ -214,6 +214,15 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	// TV actions are logged to a file; mirror them to the debug console too.
 	TvLogSink = TvLogToDebugConsole;
 	SteamKeysEnable(gConfig.SteamSelectKeys);
+	if (gConfig.SteamHideXboxButton && !SteamKeysXboxButtonHidden())
+	{
+		// The setting is on but the mapping has gone from the environment: put it back.
+		DWORD HideResult = SteamKeysHideXboxButton(TRUE);
+		if (HideResult != ERROR_SUCCESS)
+		{
+			TvLog(L"Could not hide the Xbox button from Steam (error %lu).", HideResult);
+		}
+	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
 
 	// Booted moments ago (rather than started by hand later): bring the TV up with the PC.
@@ -1122,6 +1131,14 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.SteamSelectKeys
 		},
+		{
+			.Name = L"SteamHideXboxButton",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 0 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.SteamHideXboxButton
+		},
 	};
 	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
@@ -1233,6 +1250,13 @@ u32 LoadRegistrySettings(void)
 	// The TV settings live in the same key; missing values keep their defaults.
 	TvLoadConfig(RegKey, &gConfig.Tv);
 
+	// This setting acts through the user's environment (see SteamKeys.c). If the mapping
+	// is already there, for instance set up by hand, show the setting as on.
+	if (SteamKeysXboxButtonHidden())
+	{
+		gConfig.SteamHideXboxButton = 1;
+	}
+
 Exit:
 	if (RegKey != NULL)
 	{
@@ -1326,6 +1350,7 @@ static const SETTING_FIELD gSettingFields[] = {
 	SETTING_FIELD_ENTRY(WidgetPause, IDC_WIDGET_PAUSE),
 	SETTING_FIELD_ENTRY(Autostart, IDC_AUTOSTART),
 	SETTING_FIELD_ENTRY(SteamSelectKeys, IDC_STEAM_SELECT),
+	SETTING_FIELD_ENTRY(SteamHideXboxButton, IDC_STEAM_XBOX),
 	SETTING_FIELD_ENTRY(PauseKey, 0),
 	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
 };
@@ -1445,6 +1470,12 @@ BOOL SaveSettings(const CONFIG* Config)
 	{
 		goto Failed;
 	}
+	Operation = L"change the Xbox button setting (the environment variable SDL_GAMECONTROLLERCONFIG may already hold other mappings)";
+	Result = SteamKeysHideXboxButton(Config->SteamHideXboxButton);
+	if (Result != ERROR_SUCCESS)
+	{
+		goto Failed;
+	}
 
 	if (HotkeyPrepared)
 	{
@@ -1502,6 +1533,7 @@ Failed:
 	{
 		u32 RestoreResult = WriteRegistrySettings(&gConfig);
 		u32 AutostartResult = UpdateAutostartRegistration(&gConfig);
+		SteamKeysHideXboxButton(gConfig.SteamHideXboxButton);
 		if (RestoreResult != ERROR_SUCCESS || AutostartResult != ERROR_SUCCESS)
 		{
 			MsgBox(L"Could not fully restore saved settings (registry: 0x%08lx, startup: 0x%08lx). Please save again before restarting.",

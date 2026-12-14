@@ -14,3 +14,15 @@ void SteamKeysEnable(BOOL Enabled);
 // One line for the log: which controllers are visible and how the window in front
 // (and Steam's own window) would be classified. Used by --steam-check.
 void SteamKeysDescribe(wchar_t* Text, size_t TextCount);
+
+// The Xbox button for Game Bar only. Steam answers the Xbox button with its own menu or
+// overlay, on top of Game Bar, and has no setting to stop that. Its controller library (SDL)
+// does take button mappings from the user environment variable SDL_GAMECONTROLLERCONFIG, so
+// this replaces the mapping all XInput (Xbox-type) controllers share with one that has no
+// guide button. Steam reads the variable when it starts: restart Steam after a change.
+// Returns ERROR_SUCCESS, a registry error, or ERROR_ALREADY_EXISTS when the variable holds
+// mappings this app did not write (they are left alone).
+DWORD SteamKeysHideXboxButton(BOOL Hide);
+
+// TRUE when the variable holds this app's mapping, whoever put it there.
+BOOL SteamKeysXboxButtonHidden(void);

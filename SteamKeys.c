@@ -431,6 +431,119 @@ void SteamKeysEnable(BOOL Enabled)
 	InterlockedExchange(&gEnabled, Enabled ? 1 : 0);
 }
 
+// ---- the Xbox button belongs to Game Bar -------------------------------------
+// Steam reads the Xbox button too and opens its own menu or overlay on top of Game Bar.
+// Its controller library (SDL) takes extra button mappings from the user environment
+// variable SDL_GAMECONTROLLERCONFIG; the entry named "xinput" replaces the mapping that
+// all XInput (Xbox-type) controllers share. Without a "guide" button in it Steam no longer
+// sees the Xbox button, while Game Bar, which does not use SDL, still does. PlayStation
+// controllers keep their mapping: the PS button does not open Game Bar, so nothing clashes.
+// Other programs built on SDL stop seeing the Xbox button of those controllers as well.
+//
+// COUCHSWITCH_ENV_KEY names another registry key under HKEY_CURRENT_USER to use in place
+// of "Environment", so the tests do not touch the real environment.
+
+#define SDL_MAPPING_VARIABLE L"SDL_GAMECONTROLLERCONFIG"
+
+static const wchar_t gXInputWithoutGuide[] =
+	L"xinput,*,a:b0,b:b1,back:b6,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,"
+	L"leftshoulder:b4,leftstick:b8,lefttrigger:a2,leftx:a0,lefty:a1,rightshoulder:b5,"
+	L"rightstick:b9,righttrigger:a5,rightx:a3,righty:a4,start:b7,x:b2,y:b3,";
+
+typedef enum _MAPPING_STATE
+{
+	MAPPING_NONE,     // The variable is not set.
+	MAPPING_OURS,     // It holds the mapping above.
+	MAPPING_FOREIGN   // It holds something else, which is not ours to change.
+} MAPPING_STATE;
+
+// Returns TRUE when a test has redirected the environment to another key.
+static BOOL EnvironmentKeyPath(wchar_t* Path, DWORD PathCount)
+{
+	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_ENV_KEY", Path, PathCount);
+	if (Length > 0 && Length < PathCount)
+	{
+		return(TRUE);
+	}
+	wcscpy_s(Path, PathCount, L"Environment");
+	return(FALSE);
+}
+
+static MAPPING_STATE MappingState(void)
+{
+	wchar_t Path[MAX_PATH];
+	wchar_t Value[1024];
+	DWORD Bytes = sizeof(Value);
+
+	EnvironmentKeyPath(Path, _countof(Path));
+	LONG Result = RegGetValueW(HKEY_CURRENT_USER, Path, SDL_MAPPING_VARIABLE,
+		RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, Value, &Bytes);
+	if (Result == ERROR_FILE_NOT_FOUND || (Result == ERROR_SUCCESS && Value[0] == L'\0'))
+	{
+		return(MAPPING_NONE);
+	}
+	if (Result != ERROR_SUCCESS)
+	{
+		return(MAPPING_FOREIGN);   // Longer than ours, or unreadable.
+	}
+	return(wcscmp(Value, gXInputWithoutGuide) == 0 ? MAPPING_OURS : MAPPING_FOREIGN);
+}
+
+BOOL SteamKeysXboxButtonHidden(void)
+{
+	return(MappingState() == MAPPING_OURS);
+}
+
+DWORD SteamKeysHideXboxButton(BOOL Hide)
+{
+	wchar_t Path[MAX_PATH];
+	HKEY Key = NULL;
+	BOOL Redirected = EnvironmentKeyPath(Path, _countof(Path));
+	MAPPING_STATE State = MappingState();
+	LONG Result;
+
+	if (State == MAPPING_FOREIGN)
+	{
+		// Turning the setting off needs nothing: there is none of ours to take out.
+		return(Hide ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+	}
+	if ((State == MAPPING_OURS) == (Hide != FALSE))
+	{
+		return(ERROR_SUCCESS);
+	}
+
+	Result = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((DWORD)Result);
+	}
+	if (Hide)
+	{
+		Result = RegSetValueExW(Key, SDL_MAPPING_VARIABLE, 0, REG_SZ,
+			(const BYTE*)gXInputWithoutGuide, sizeof(gXInputWithoutGuide));
+	}
+	else
+	{
+		Result = RegDeleteValueW(Key, SDL_MAPPING_VARIABLE);
+	}
+	RegCloseKey(Key);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((DWORD)Result);
+	}
+
+	if (!Redirected)
+	{
+		// Programs started from now on, Steam included, get the changed environment.
+		DWORD_PTR Ignored = 0;
+		SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment",
+			SMTO_ABORTIFHUNG, 1000, &Ignored);
+	}
+	TvLog(L"The Xbox button is %s Steam. Restart Steam for this to take effect.",
+		Hide ? L"now hidden from" : L"visible again to");
+	return(ERROR_SUCCESS);
+}
+
 // ---- diagnostics -----------------------------------------------------------
 
 typedef struct _FIND_BIG_PICTURE
@@ -479,10 +592,12 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	EnumWindows(FindBigPictureProc, (LPARAM)&Find);
 
 	swprintf_s(Text, TextCount,
-		L"XInput %s; controllers in slots: %s; in front: %s (%s); a Steam Big Picture window %s; Steam %s",
+		L"XInput %s; controllers in slots: %s; in front: %s (%s); a Steam Big Picture window %s; Steam %s; "
+		L"the Xbox button is %s Steam",
 		gGetState != NULL ? L"available" : L"missing",
 		Connected ? Pads : L"none",
 		Front, Kinds[ClassifyWindow(Foreground)],
 		Find.Window != NULL ? L"was found and recognised" : L"was not found",
-		SteamIsRunning() ? L"is running" : L"is not running");
+		SteamIsRunning() ? L"is running" : L"is not running",
+		SteamKeysXboxButtonHidden() ? L"hidden from" : L"visible to");
 }

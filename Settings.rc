@@ -3,36 +3,37 @@
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
-IDD_SETTINGS DIALOGEX 0, 0, 420, 258
+IDD_SETTINGS DIALOGEX 0, 0, 420, 276
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "CouchSwitch Settings"
 FONT 9, "Segoe UI"
 BEGIN
-    GROUPBOX "General", -1, 10, 8, 400, 96
+    GROUPBOX "General", -1, 10, 8, 400, 114
     CONTROL "Automatically pause on sleep and resume on wake", IDC_PAUSE_ON_SLEEP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 23, 365, 13
     CONTROL "Start with Windows (current user sign-in)", IDC_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 41, 365, 13
     CONTROL "Show tray icon", IDC_TRAY_ICON, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 59, 170, 13
     CONTROL "Enable Game Bar widget", IDC_WIDGET_PAUSE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 59, 180, 13
     CONTROL "Show debug console", IDC_DEBUG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 77, 170, 13
     CONTROL "Select button opens Steam menus", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
+    CONTROL "Xbox button opens Game Bar only: hide it from Steam (restart Steam to apply)", IDC_STEAM_XBOX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 95, 365, 13
 
-    GROUPBOX "Pause shortcut and target", -1, 10, 111, 400, 92
-    LTEXT "Key:", -1, 20, 128, 25, 13
-    COMBOBOX IDC_PAUSE_KEY, 48, 125, 145, 150, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    CONTROL "Ctrl", IDC_MOD_CTRL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 205, 128, 44, 13
-    CONTROL "Shift", IDC_MOD_SHIFT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 253, 128, 48, 13
-    CONTROL "Alt", IDC_MOD_ALT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 305, 128, 40, 13
-    CONTROL "Win", IDC_MOD_WIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 349, 128, 45, 13
-    LTEXT "Process name:", -1, 20, 154, 80, 13
-    EDITTEXT IDC_PROCESS_NAME, 105, 151, 290, 16, ES_AUTOHSCROLL
-    LTEXT "Leave empty to pause the foreground app; otherwise enter e.g. game.exe.", -1, 20, 176, 375, 18
+    GROUPBOX "Pause shortcut and target", -1, 10, 129, 400, 92
+    LTEXT "Key:", -1, 20, 146, 25, 13
+    COMBOBOX IDC_PAUSE_KEY, 48, 143, 145, 150, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    CONTROL "Ctrl", IDC_MOD_CTRL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 205, 146, 44, 13
+    CONTROL "Shift", IDC_MOD_SHIFT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 253, 146, 48, 13
+    CONTROL "Alt", IDC_MOD_ALT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 305, 146, 40, 13
+    CONTROL "Win", IDC_MOD_WIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 349, 146, 45, 13
+    LTEXT "Process name:", -1, 20, 172, 80, 13
+    EDITTEXT IDC_PROCESS_NAME, 105, 169, 290, 16, ES_AUTOHSCROLL
+    LTEXT "Leave empty to pause the foreground app; otherwise enter e.g. game.exe.", -1, 20, 194, 375, 18
 
-    LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 211, 392, 14
-    PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 235, 90, 16
-    DEFPUSHBUTTON "Save && close", IDOK, 178, 235, 86, 16
-    PUSHBUTTON "Cancel", IDCANCEL, 270, 235, 64, 16
-    PUSHBUTTON "Apply", IDC_APPLY, 340, 235, 64, 16
+    LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 229, 392, 14
+    PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 253, 90, 16
+    DEFPUSHBUTTON "Save && close", IDOK, 178, 253, 86, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 270, 253, 64, 16
+    PUSHBUTTON "Apply", IDC_APPLY, 340, 253, 64, 16
 END
 
 IDD_TV_SETTINGS DIALOGEX 0, 0, 330, 338
