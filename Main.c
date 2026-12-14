@@ -771,12 +771,52 @@ void RegisterWidgetLaunchProtocol(void)
 	}
 }
 
+// Xbox Mode (the full screen experience) starts a Run-key entry at sign-in only if that
+// entry is switched on in its own list; otherwise the entry waits until the user leaves
+// for the desktop. Windows Settings keeps the list in
+// HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\Startup\Run:
+// one DWORD per Run value name, 1 for "start it". This is not documented; it is what
+// Windows itself writes there. An entry that already exists is left as it is unless
+// Overwrite is set, so that switching the app off in that list is not undone every time
+// the app starts.
+static u32 UpdateXboxModeStartup(BOOL Enabled, BOOL Overwrite)
+{
+	HKEY Key = NULL;
+	LONG Result = RegCreateKeyExW(HKEY_CURRENT_USER,
+			L"Software\\Microsoft\\Windows\\CurrentVersion\\GamingConfiguration\\Startup\\Run",
+			0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &Key, NULL);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((u32)Result);
+	}
+
+	if (Enabled)
+	{
+		DWORD On = 1;
+		if (Overwrite || RegQueryValueExW(Key, APPNAME, NULL, NULL, NULL, NULL) == ERROR_FILE_NOT_FOUND)
+		{
+			Result = RegSetValueExW(Key, APPNAME, 0, REG_DWORD, (const BYTE*)&On, sizeof(On));
+		}
+	}
+	else
+	{
+		Result = RegDeleteValueW(Key, APPNAME);
+		if (Result == ERROR_FILE_NOT_FOUND)
+		{
+			Result = ERROR_SUCCESS;
+		}
+	}
+
+	RegDeleteValueW(Key, LEGACY_APPNAME);
+	RegCloseKey(Key);
+	return((u32)Result);
+}
+
 // Registers or unregisters the app in the per-user "Run" key
 // (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) so Windows starts it
-// automatically at sign-in. Controlled by the Autostart registry setting.
-// NOTE: On the Xbox full-screen experience (FSE) handheld shell, classic logon
-// autostart (Run keys, Startup folder, logon tasks) is deferred until you exit to
-// the desktop; only the FSE "launch at sign in" list starts apps at FSE login.
+// automatically at sign-in, and in Xbox Mode's own startup list (see above) so that this
+// also happens when the PC boots straight into Xbox Mode. Controlled by the Autostart
+// registry setting.
 u32 UpdateAutostartRegistration(const CONFIG* Config)
 {
 	HKEY Key = NULL;
@@ -817,7 +857,11 @@ u32 UpdateAutostartRegistration(const CONFIG* Config)
 	// Drop the startup entry left by the app's former name; it points at an exe that is gone.
 	RegDeleteValueW(Key, LEGACY_APPNAME);
 	RegCloseKey(Key);
-	return((u32)Result);
+	if (Result != ERROR_SUCCESS)
+	{
+		return((u32)Result);
+	}
+	return(UpdateXboxModeStartup(Config->Autostart != 0, FALSE));
 }
 
 // Resolves the Game Bar widget package's LocalState folder (which has a publisher-hash
@@ -1469,6 +1513,15 @@ BOOL SaveSettings(const CONFIG* Config)
 	if (Result != ERROR_SUCCESS)
 	{
 		goto Failed;
+	}
+	if (Config->Autostart && !gConfig.Autostart)
+	{
+		// Turned on here just now: that outranks an entry switched off in Xbox Mode's own list.
+		Result = UpdateXboxModeStartup(TRUE, TRUE);
+		if (Result != ERROR_SUCCESS)
+		{
+			goto Failed;
+		}
 	}
 	Operation = L"change the Xbox button setting (the environment variable SDL_GAMECONTROLLERCONFIG may already hold other mappings)";
 	Result = SteamKeysHideXboxButton(Config->SteamHideXboxButton);

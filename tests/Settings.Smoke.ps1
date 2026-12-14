@@ -103,6 +103,17 @@ if ($runKey) {
     }
     $runKey.Dispose()
 }
+# The Autostart setting also switches the app on in Xbox Mode's own startup list.
+$xboxRunPath = 'Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\Startup\Run'
+$xboxRunKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($xboxRunPath)
+$hadXboxRunKey = $null -ne $xboxRunKey
+$xboxRunBackup = $null
+if ($xboxRunKey) {
+    if ($xboxRunKey.GetValueNames() -contains 'CouchSwitch') {
+        $xboxRunBackup = @($xboxRunKey.GetValue('CouchSwitch'), $xboxRunKey.GetValueKind('CouchSwitch'))
+    }
+    $xboxRunKey.Dispose()
+}
 $app = $null
 $target = $null
 $targetPath = Join-Path ([IO.Path]::GetTempPath()) ("UPBSettingsTest-" + [Guid]::NewGuid().ToString('N') + '.exe')
@@ -160,6 +171,13 @@ function Read-Mapping {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($envPath)
     if (-not $key) { return $null }
     $value = $key.GetValue('SDL_GAMECONTROLLERCONFIG')
+    $key.Dispose()
+    return $value
+}
+function Read-XboxStartup {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($xboxRunPath)
+    if (-not $key) { return $null }
+    $value = $key.GetValue('CouchSwitch')
     $key.Dispose()
     return $value
 }
@@ -223,6 +241,7 @@ try {
     }
     $startup = Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' CouchSwitch
     Assert ($startup -eq "`"$Executable`" --background") 'Startup command not registered correctly'
+    Assert ((Read-XboxStartup) -eq 1) 'App was not switched on in the Xbox Mode startup list'
     $registered = [SettingsTestWindow]::ReserveHotkey(11, 0x79)
     [SettingsTestWindow]::ReleaseHotkey()
     Assert (-not $registered) 'New hotkey was not registered live'
@@ -284,6 +303,7 @@ try {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($runPath)
     Assert ($null -eq $key.GetValue('CouchSwitch')) 'Startup was not disabled'
     $key.Dispose()
+    Assert ($null -eq (Read-XboxStartup)) 'App was not taken out of the Xbox Mode startup list'
     Assert ((Read-Config).ProcessNameToPause -eq '') 'Empty target was not saved'
     Set-Check 213 $false
     Apply
@@ -298,9 +318,20 @@ try {
     Assert (@(Get-Process CouchSwitch).Count -eq 1) 'More than one app instance exists'
     Write-Output 'PASS: cancel, startup removal, widget re-enable, hidden-tray single-instance access'
 
+    # Switched off in Xbox Mode's own list while Autostart stays on: starting the app must
+    # leave that alone, and turning Autostart off must still take the entry out.
+    Set-Check 211 $true
+    Apply
+    Assert ((Read-XboxStartup) -eq 1) 'Turning Autostart on did not switch the app on in the Xbox Mode startup list'
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($xboxRunPath)
+    $key.SetValue('CouchSwitch', 0, [Microsoft.Win32.RegistryValueKind]::DWord)
+    $key.Dispose()
+
     Close-App
     $app = Start-Process $Executable -ArgumentList '--settings' -PassThru
     $dialog = Wait-Window 'CouchSwitch Settings'
+    Assert ((Read-XboxStartup) -eq 0) 'Starting the app undid a switch-off made in the Xbox Mode startup list'
+    Set-Check 211 $false
     Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 0) 'Auto-pause did not survive restart'
     Set-Check 212 $true
     Set-Check 210 $true
@@ -312,7 +343,8 @@ try {
     $main = [SettingsTestWindow]::FindWindow('CouchSwitch_WndClass', 'CouchSwitch_Systray_Window')
     [void][SettingsTestWindow]::PostMessage($main, 1025, [IntPtr]::Zero, [IntPtr]514)
     $dialog = Wait-Window 'CouchSwitch Settings'
-    Write-Output 'PASS: persistence after restart, feature re-enable, save & close, tray settings entry'
+    Assert ($null -eq (Read-XboxStartup)) 'Turning Autostart off left the app in the Xbox Mode startup list'
+    Write-Output 'PASS: persistence after restart, feature re-enable, save & close, tray settings entry, Xbox Mode startup list'
 
     Set-Text 220 ([IO.Path]::GetFileName($targetPath))
     Apply
@@ -390,4 +422,15 @@ finally {
     if ($runBackup) { $key.SetValue('CouchSwitch', $runBackup[0], $runBackup[1]) }
     else { $key.DeleteValue('CouchSwitch', $false) }
     $key.Dispose()
+    if ($xboxRunBackup) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($xboxRunPath)
+        $key.SetValue('CouchSwitch', $xboxRunBackup[0], $xboxRunBackup[1])
+        $key.Dispose()
+    } elseif ($hadXboxRunKey) {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($xboxRunPath)
+        $key.DeleteValue('CouchSwitch', $false)
+        $key.Dispose()
+    } else {
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey($xboxRunPath, $false)
+    }
 }
