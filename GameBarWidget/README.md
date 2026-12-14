@@ -133,8 +133,15 @@ still running. With an app older than 1.3 those lines are missing and the button
 
 ## Looks
 
-The widget is styled after Game Bar's own: it takes its theme and background opacity from
-Game Bar (`RequestedTheme`, `RequestedOpacity`), is 320 wide like the Xbox Social and
-Achievements widgets, and uses full-width rows with an icon and a label, 4px corners and
-14px text. While something is paused the first row is filled with the accent colour. On a
+The widget is matched against Game Bar's own widgets as measured on Game Bar 7.326 in
+compact mode with the dark theme: 464 wide, panel colour `#25282C`, 24px side margins,
+full-width 48px buttons with a centred icon and label, 6px corners, 18px text and a
+`#3E434B` fill with a `#6B7584` outline. It takes its theme and background opacity from
+Game Bar (`RequestedTheme`, `RequestedOpacity`); the light theme colours mirror the dark
+ones and have not been compared against Game Bar. While something is paused the first
+row is drawn inverted (light with dark text), like a Game Bar control that is "on". On a
 Chinese system the texts are shown in Chinese.
+
+Game Bar reads a widget's name, icon and size when Game Bar itself starts. After
+installing a new version of the widget, restart Game Bar (end `GameBar.exe`, or sign out
+and in) or it keeps showing the old name, icon and width.
