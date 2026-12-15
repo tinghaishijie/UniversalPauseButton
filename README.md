@@ -78,7 +78,7 @@ Trigger it from the Game Bar widget's second button (so it works with a controll
 
 **Setup on the TV:** Settings → Network → Home network → IP control → Authentication: *Normal and Pre-Shared Key*, and set a key; also turn on *Remote start*, or the TV cannot be woken from standby. Then in **TV and display...** use **Find**, enter the key, the HDMI input the PC is on, and **Test connection**. The key is stored encrypted for your Windows account (DPAPI).
 
-**Game streaming (Sunshine / Apollo).** Add a global *Command Preparation* (not elevated): Do `"<path>\CouchSwitch.exe" --stream-start`, Undo `"<path>\CouchSwitch.exe" --stream-end`. When a stream starts, Windows moves to the TV output and enters Xbox Mode while the TV itself stays off (a TV in standby still counts as a connected display), so the stream gets the console setup without anyone in the room. When the stream ends nothing is switched back: the PC stays in that setup with the TV off, and you return to the monitor with Switch display when you want to. The TV is only ever turned off if it is showing this PC, never while someone is watching another input. In Sunshine, leave the capture display unset (or set it to the TV) so it captures whichever screen is active.
+**Game streaming (Sunshine / Apollo).** Add a global *Command Preparation* (not elevated): Do `"<path>\CouchSwitch.exe" --stream-start`, Undo `"<path>\CouchSwitch.exe" --stream-end`. When a stream starts, Windows moves to the TV output and enters Xbox Mode while the TV itself stays off (a TV in standby still counts as a connected display), so the stream gets the console setup without anyone in the room. When the stream ends nothing is switched back: the PC stays in that setup with the TV off, and you return to the monitor with Switch display when you want to. The TV is only ever turned off if it is showing this PC, never while someone is watching another input. Sunshine runs these commands when an app is launched, not when a client reconnects to a session it left (after the PC slept and woke, for instance), so CouchSwitch also looks at Sunshine itself: while a client is connected the TV is not turned on, and input from the stream is not taken for a person at the PC. `--stream-check` logs what it sees. In Sunshine, leave the capture display unset (or set it to the TV) so it captures whichever screen is active.
 
 **Command line.** Each of these does its one thing and exits; the app does not need to be running.
 
@@ -88,6 +88,7 @@ Trigger it from the Game Bar widget's second button (so it works with a controll
 | `--tv-on` / `--tv-off` / `--tv-input` | TV power; select the PC's HDMI input |
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar). The Game Bar widget's third row does the same with a controller |
 | `--stream-start` / `--stream-end` | Stream hooks, see above |
+| `--stream-check` | Logs whether a stream is seen right now (start hook, connected client); exit code 0 if so |
 | `--display-check` | Dry run: logs which screens are connected and whether Windows would accept each switch |
 | `--tv-import <config.json>` | Take over the settings of the earlier standalone tool, cec-mote-win |
 
@@ -207,7 +208,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 **电视上的设置：** 设置 → 网络 → 家庭网络 → IP 控制 → 认证选“普通和预共享密钥”并设一个密钥；同时打开“远程启动”，否则电视待机后叫不醒。然后在 **TV and display...** 里点 **Find**，填密钥和电脑所接的 HDMI 口，点 **Test connection**。密钥用 Windows 的 DPAPI 按当前账户加密保存。
 
-**游戏串流（Sunshine / Apollo）。** 添加一条全局“命令准备”（不要勾选提权）：开始时 `"<路径>\CouchSwitch.exe" --stream-start`，结束时 `"<路径>\CouchSwitch.exe" --stream-end`。串流开始时，Windows 会切到电视输出并进入 Xbox 模式，而电视本身保持关闭（待机中的电视仍算已连接的显示设备），这样没人在房间里也能用主机式的画面串流。串流结束后不会切回去：电脑保持在这个状态、电视保持关闭，想回到显示器时再用“切换屏幕”。只有电视正在显示这台电脑时才会被关掉，别人在看其它输入时不会动它。Sunshine 里的捕获显示器请留空（或设为电视），让它捕获当前在用的屏幕。
+**游戏串流（Sunshine / Apollo）。** 添加一条全局“命令准备”（不要勾选提权）：开始时 `"<路径>\CouchSwitch.exe" --stream-start`，结束时 `"<路径>\CouchSwitch.exe" --stream-end`。串流开始时，Windows 会切到电视输出并进入 Xbox 模式，而电视本身保持关闭（待机中的电视仍算已连接的显示设备），这样没人在房间里也能用主机式的画面串流。串流结束后不会切回去：电脑保持在这个状态、电视保持关闭，想回到显示器时再用“切换屏幕”。只有电视正在显示这台电脑时才会被关掉，别人在看其它输入时不会动它。Sunshine 只在启动应用时运行这两条命令，客户端重新连回之前的会话时（比如电脑睡眠再唤醒之后）不会运行，所以 CouchSwitch 还会直接看 Sunshine 本身：只要有客户端连着，就不会打开电视，串流传来的输入也不会被当成有人坐在电脑前。`--stream-check` 会把它看到的情况写进日志。Sunshine 里的捕获显示器请留空（或设为电视），让它捕获当前在用的屏幕。
 
 **命令行。** 下面每个参数都是做完一件事就退出，不要求程序正在运行。
 
@@ -217,6 +218,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `--tv-on` / `--tv-off` / `--tv-input` | 电视开关机；切到电脑的 HDMI 输入 |
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁）。Game Bar 小组件的第三行用手柄做同样的事 |
 | `--stream-start` / `--stream-end` | 串流钩子，见上 |
+| `--stream-check` | 记录此刻是否检测到串流（开始钩子、已连接的客户端）；检测到时退出码为 0 |
 | `--display-check` | 只检查不执行：记录连接了哪些屏幕、Windows 是否接受每个方向的切换 |
 | `--tv-import <config.json>` | 接管之前的独立工具 cec-mote-win 的设置 |
 

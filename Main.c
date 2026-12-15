@@ -81,6 +81,7 @@ BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wak
 // woke the PC - and reports it with this message. WParam: which wake it was watching.
 #define WM_APP_CONTROLLER (WM_APP + 4)
 #define CONTROLLER_WATCH_MS 120000  // As long as Windows waits before it sleeps again.
+#define STREAM_SETTLE_MS 20000      // Longer than the streaming host takes to drop a client that is gone.
 volatile LONG gWakeCount = 0;       // Counts sleeps, so that a watcher of an earlier wake stops.
 BOOL gControllerWatched = FALSE;    // This wake already has its watcher.
 volatile LONG gSwitchBusy = 0;      // A monitor <-> TV switch is in progress.
@@ -2068,6 +2069,33 @@ static void TvLogToDebugConsole(const wchar_t* Line)
 
 // Worker for one TV job. Runs off the main thread because talking to the TV can take
 // seconds (and waking it after the PC resumes, the better part of a minute).
+// Is a game stream the reason to leave the TV off after this wake or start?
+//
+// A stream whose start hook ran certainly is. A client that merely looks connected may
+// be a leftover: when the PC goes to sleep in the middle of a stream, the streaming
+// host still lists that client for some seconds after the wake, until it notices that
+// it is gone. So such a client only counts once it has stayed for STREAM_SETTLE_MS.
+static BOOL StreamKeepsTvOff(void)
+{
+	ULONGLONG Deadline = GetTickCount64() + STREAM_SETTLE_MS;
+	for (;;)
+	{
+		if (TvStreamHookIsSet())
+		{
+			return(TRUE);
+		}
+		if (TvStreamHostState(NULL) != TV_STREAM_HOST_CLIENT)
+		{
+			return(FALSE);
+		}
+		if (GetTickCount64() >= Deadline)
+		{
+			return(TRUE);
+		}
+		Sleep(1000);
+	}
+}
+
 static DWORD WINAPI TvJobThread(LPVOID Parameter)
 {
 	TV_JOB* Job = (TV_JOB*)Parameter;
@@ -2108,9 +2136,11 @@ static DWORD WINAPI TvJobThread(LPVOID Parameter)
 		}
 		// fall through
 		case TV_JOB_ON_AFTER_WAKE:
-			if (TvStreamIsActive())
+			if (StreamKeepsTvOff())
 			{
-				TvLog(L"A game stream is running; leaving the TV off.");
+				wchar_t Stream[200];
+				TvStreamDescribe(Stream, _countof(Stream));
+				TvLog(L"A game stream is running; leaving the TV off (%s).", Stream);
 			}
 			else
 			{
@@ -2330,7 +2360,8 @@ void TvHandleSuspend(void)
 	gTvResumeHandled = FALSE;
 	InterlockedIncrement(&gWakeCount);   // Stops a watcher left over from the last wake.
 	gControllerWatched = FALSE;
-	// The guard only covers a stream that is running; that ends with the sleep.
+	// The start hook's flag only covers the stream it started, and that ends with the
+	// sleep. A client that reconnects after the wake is seen at the streaming host.
 	TvStreamClear();
 	gTvFollowsPc = TvAutomationAllowed(&gConfig.Tv);
 	if (!gTvFollowsPc)
@@ -2524,7 +2555,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_IMPORT,
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_IMPORT,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE
 	};
 	static const struct { const wchar_t* Name; int Command; } Commands[] = {
@@ -2542,6 +2573,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-start", CMD_STREAM_START },
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
+		{ L"--stream-check", CMD_STREAM_CHECK },
 		{ L"--tv-import", CMD_IMPORT },
 		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
 		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
@@ -2662,6 +2694,16 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 				TvTurnOff(Tv, 3000, L"stream started, second check");
 			}
 			break;
+		case CMD_STREAM_CHECK:
+		{
+			// Read-only: does the stream guard see a stream right now? Exit code 0 if so.
+			wchar_t Stream[200];
+			TvStreamDescribe(Stream, _countof(Stream));
+			TvLog(L"Stream check: %s. The TV is %s.", Stream,
+				TvStreamIsActive() ? L"kept off after a wake or start" : L"free to turn on");
+			*ExitCode = TvStreamIsActive() ? 0 : 1;
+			break;
+		}
 		case CMD_IMPORT:
 		{
 			// Takes over the settings of the earlier standalone tool (cec-mote-win),

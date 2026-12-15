@@ -60,9 +60,20 @@ BOOL TvTurnOn(const TV_CONFIG* Tv, DWORD TotalWaitMs, const wchar_t* Reason, BOO
 BOOL TvTurnOff(const TV_CONFIG* Tv, DWORD TimeoutMs, const wchar_t* Reason);
 
 // Stream guard: while a game stream (Sunshine / Apollo) is running the TV stays off.
+// A stream counts as running when its start hook has run (TvStreamSet, until
+// TvStreamClear) or when the streaming host has a client connected right now; the
+// second covers a session that is resumed, for which the host runs no hook.
 BOOL TvStreamIsActive(void);
+BOOL TvStreamHookIsSet(void);
 void TvStreamSet(void);
 void TvStreamClear(void);
+
+#define TV_STREAM_HOST_NONE   0   // The streaming host is not running.
+#define TV_STREAM_HOST_IDLE   1   // Running, nobody connected.
+#define TV_STREAM_HOST_CLIENT 2   // A client is connected.
+// FirstPort (may be NULL) receives the first of the host's three stream ports.
+int TvStreamHostState(USHORT* FirstPort);
+void TvStreamDescribe(wchar_t* Text, size_t TextCount);
 
 
 // Appends a line to %LOCALAPPDATA%\CouchSwitch\CouchSwitch.log and

@@ -19,6 +19,7 @@
 #include <winhttp.h>
 #include <wincrypt.h>
 #include <iphlpapi.h>
+#include <tlhelp32.h>
 #include <shlobj.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -129,9 +130,183 @@ static BOOL StreamFlagPath(wchar_t* Path, size_t PathCount)
 	return(TvDataPath(L"stream.active", Path, PathCount));
 }
 
+// ---- is a client connected to the streaming host right now? -----------------
+//
+// The start hook alone cannot answer that: Sunshine only runs it when an app is
+// launched. A client that reconnects to a session it left - after the PC slept and
+// woke, say - resumes it, and no hook runs. So the host itself is looked at as well.
+// Sunshine (and Apollo, same program name) opens its video, control and audio ports,
+// three UDP ports in a row, when the first client connects and closes them when the
+// last one has gone; idle, it has no UDP port open at all.
+
+// Testing aid: COUCHSWITCH_FAKE_STREAM names a file that stands in for the streaming
+// host. A client is connected while the file exists; the real host is not looked at.
+static BOOL FakeStreamPath(wchar_t* Path, DWORD PathCount)
+{
+	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_FAKE_STREAM", Path, PathCount);
+	return(Length > 0 && Length < PathCount);
+}
+
+static int StreamHostProcesses(DWORD* Ids, int Maximum)
+{
+	int Count = 0;
+	HANDLE Snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if (Snapshot == INVALID_HANDLE_VALUE)
+	{
+		return(0);
+	}
+	PROCESSENTRY32W Entry = { sizeof(Entry) };
+	if (Process32FirstW(Snapshot, &Entry))
+	{
+		do
+		{
+			if (Count < Maximum && _wcsicmp(Entry.szExeFile, L"sunshine.exe") == 0)
+			{
+				Ids[Count++] = Entry.th32ProcessID;
+			}
+		} while (Process32NextW(Snapshot, &Entry));
+	}
+	CloseHandle(Snapshot);
+	return(Count);
+}
+
+// The system's list of open UDP ports with their owning processes, for IPv4 or IPv6.
+static void* UdpPortTable(ULONG Family)
+{
+	void* Table = NULL;
+	ULONG Size = 0;
+	for (int Attempt = 0; Attempt < 4; Attempt++)
+	{
+		DWORD Result = GetExtendedUdpTable(Table, &Size, FALSE, Family, UDP_TABLE_OWNER_PID, 0);
+		if (Result == NO_ERROR && Table != NULL)
+		{
+			return(Table);
+		}
+		free(Table);
+		Table = NULL;
+		if (Result != ERROR_INSUFFICIENT_BUFFER || Size == 0)
+		{
+			return(NULL);
+		}
+		Table = malloc(Size);
+		if (Table == NULL)
+		{
+			return(NULL);
+		}
+	}
+	free(Table);
+	return(NULL);
+}
+
+static void NotePort(USHORT* Ports, int* Count, int Maximum, const DWORD* Ids, int IdCount, DWORD Owner, DWORD NetworkPort)
+{
+	for (int i = 0; i < IdCount; i++)
+	{
+		if (Ids[i] == Owner && *Count < Maximum)
+		{
+			Ports[(*Count)++] = ntohs((u_short)NetworkPort);
+			return;
+		}
+	}
+}
+
+int TvStreamHostState(USHORT* FirstPort)
+{
+	wchar_t Fake[MAX_PATH];
+	DWORD Ids[8];
+	USHORT Ports[64];
+	int PortCount = 0;
+
+	if (FirstPort != NULL)
+	{
+		*FirstPort = 0;
+	}
+	if (FakeStreamPath(Fake, _countof(Fake)))
+	{
+		return(GetFileAttributesW(Fake) != INVALID_FILE_ATTRIBUTES ? TV_STREAM_HOST_CLIENT : TV_STREAM_HOST_IDLE);
+	}
+
+	int IdCount = StreamHostProcesses(Ids, _countof(Ids));
+	if (IdCount == 0)
+	{
+		return(TV_STREAM_HOST_NONE);
+	}
+
+	MIB_UDPTABLE_OWNER_PID* Table4 = (MIB_UDPTABLE_OWNER_PID*)UdpPortTable(AF_INET);
+	if (Table4 != NULL)
+	{
+		for (DWORD i = 0; i < Table4->dwNumEntries; i++)
+		{
+			NotePort(Ports, &PortCount, _countof(Ports), Ids, IdCount, Table4->table[i].dwOwningPid, Table4->table[i].dwLocalPort);
+		}
+		free(Table4);
+	}
+	MIB_UDP6TABLE_OWNER_PID* Table6 = (MIB_UDP6TABLE_OWNER_PID*)UdpPortTable(AF_INET6);
+	if (Table6 != NULL)
+	{
+		for (DWORD i = 0; i < Table6->dwNumEntries; i++)
+		{
+			NotePort(Ports, &PortCount, _countof(Ports), Ids, IdCount, Table6->table[i].dwOwningPid, Table6->table[i].dwLocalPort);
+		}
+		free(Table6);
+	}
+
+	for (int i = 0; i < PortCount; i++)
+	{
+		BOOL Next = FALSE;
+		BOOL Third = FALSE;
+		for (int j = 0; j < PortCount; j++)
+		{
+			Next = Next || Ports[j] == Ports[i] + 1;
+			Third = Third || Ports[j] == Ports[i] + 2;
+		}
+		if (Next && Third)
+		{
+			if (FirstPort != NULL)
+			{
+				*FirstPort = Ports[i];
+			}
+			return(TV_STREAM_HOST_CLIENT);
+		}
+	}
+	return(TV_STREAM_HOST_IDLE);
+}
+
+BOOL TvStreamIsActive(void)
+{
+	return(TvStreamHookIsSet() || TvStreamHostState(NULL) == TV_STREAM_HOST_CLIENT);
+}
+
+void TvStreamDescribe(wchar_t* Text, size_t TextCount)
+{
+	USHORT FirstPort = 0;
+	wchar_t Host[96];
+	switch (TvStreamHostState(&FirstPort))
+	{
+		case TV_STREAM_HOST_CLIENT:
+			if (FirstPort != 0)
+			{
+				swprintf_s(Host, _countof(Host), L"has a client connected (UDP ports %u to %u)", FirstPort, FirstPort + 2);
+			}
+			else
+			{
+				wcscpy_s(Host, _countof(Host), L"has a client connected (simulated)");
+			}
+			break;
+		case TV_STREAM_HOST_IDLE:
+			wcscpy_s(Host, _countof(Host), L"is running, no client connected");
+			break;
+		default:
+			wcscpy_s(Host, _countof(Host), L"is not running");
+			break;
+	}
+	swprintf_s(Text, TextCount, L"start hook %s; streaming host (sunshine.exe) %s",
+		TvStreamHookIsSet() ? L"has run" : L"has not run", Host);
+}
+
 // A flag left over from before the last reboot does not count: the stream that set
 // it is certainly gone.
-BOOL TvStreamIsActive(void)
+BOOL TvStreamHookIsSet(void)
 {
 	wchar_t Path[MAX_PATH];
 	WIN32_FILE_ATTRIBUTE_DATA Info;
