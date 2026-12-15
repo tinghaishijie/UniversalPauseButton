@@ -108,6 +108,10 @@ $mock = $null
 $target = $null
 try {
     $env:COUCHSWITCH_DATA_DIR = $Dir
+    # The streaming host is simulated throughout: a client is connected while this file
+    # exists. A Sunshine that happens to run on this PC is not looked at.
+    $streamClient = "$Dir\stream.client"
+    $env:COUCHSWITCH_FAKE_STREAM = $streamClient
     $mock = Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\MockTv.ps1`" -Port $Port -Psk testkey" -WindowStyle Hidden -PassThru
     if (-not (WaitUntil { try { State | Out-Null; $true } catch { $false } } 15)) { throw 'The mock TV did not start.' }
 
@@ -218,6 +222,26 @@ try {
     Start-Sleep -Seconds 3
     Check 'Wake-on-LAN followed by a stream never turns the TV on' (-not (State).power)
     Run '--stream-end' | Out-Null
+    StopApp
+
+    ''
+    'A stream that is resumed after a wake (the streaming host runs no hook then):'
+    Check '--stream-check: no stream' ((Run '--stream-check') -eq 1)
+    Control 'power=1'
+    StartApp '1'
+    Power $Suspend
+    Power $ResumeAutomatic
+    Set-Content -Path $streamClient -Value 'connected'
+    Check '--stream-check: a connected client counts as a stream' ((Run '--stream-check') -eq 0)
+    Power $ResumeUser
+    Check 'input from the stream is not taken for a person: the TV stays off' (
+        (WaitUntil { (Get-Content $Log -Raw) -match 'A game stream is running; leaving the TV off \(start hook has not run' } 30) -and -not (State).power)
+    Power $Suspend
+    Power $ResumeUser
+    Start-Sleep -Seconds 3
+    Check 'a client left over from before the sleep holds the TV back at first' (-not (State).power)
+    Remove-Item $streamClient
+    Check 'once the host has dropped that client, the TV turns on for the person' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 10)
     StopApp
 
     ''
@@ -396,6 +420,7 @@ finally {
     $env:COUCHSWITCH_TEST_BOOT = $null
     $env:COUCHSWITCH_FAKE_PAD = $null
     $env:COUCHSWITCH_FAKE_FOREGROUND = $null
+    $env:COUCHSWITCH_FAKE_STREAM = $null
     $env:COUCHSWITCH_DATA_DIR = $null
     if ($target -and -not $target.HasExited) { Stop-Process -Id $target.Id -Force }
     if ($mock -and -not $mock.HasExited) { try { Control 'stop=1' } catch { }; Start-Sleep -Milliseconds 300; if (-not $mock.HasExited) { Stop-Process -Id $mock.Id -Force } }
