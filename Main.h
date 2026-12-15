@@ -12,6 +12,7 @@
 
 #include "Tv.h"
 #include "Display.h"
+#include "Cursor.h"
 
 // Name of the named event that the Xbox Game Bar widget sets to toggle the pause
 // state. It lives in the Global namespace so the widget's UWP AppContainer and this
@@ -82,6 +83,9 @@ typedef struct _CONFIG
 	u32 SteamHideXboxButton;   // Steam does not see the Xbox button, which then only opens Game Bar. See SteamKeys.h.
 	u32 BtControllerWake;      // A controller paired over Bluetooth may wake the PC from sleep. See BtWake.h.
 	u32 XboxModeSkipRestartPrompt;   // Windows enters Xbox Mode without asking to restart first. See Display.h.
+	u32 HideIdleCursor;              // The mouse pointer is hidden while nobody moves it. See Cursor.h.
+	u32 CursorIdleTimeoutMs;         // How long the pointer rests before it is hidden.
+	u32 HideCursorOnlyInXboxMode;    // Only hide it in Xbox Mode (0: on the desktop as well).
 	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
 	TV_CONFIG Tv;
 } CONFIG;

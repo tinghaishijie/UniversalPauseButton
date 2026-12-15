@@ -93,6 +93,11 @@ $dialogPath = 'Software\CouchSwitchTest\SystemDialogResults'
 $env:COUCHSWITCH_XBOX_DIALOG_KEY = $dialogPath
 $btWake = Join-Path ([IO.Path]::GetTempPath()) ("UPBSettingsTest-btwake-" + [Guid]::NewGuid().ToString('N') + '.txt')
 $env:COUCHSWITCH_FAKE_BT_WAKE = $btWake
+# Hiding the mouse pointer would act on the real pointer if this ran in Xbox Mode. This
+# file stands in for the pointer, and Gamepad Cursor is read from the throwaway key.
+$pointer = Join-Path ([IO.Path]::GetTempPath()) ("UPBSettingsTest-pointer-" + [Guid]::NewGuid().ToString('N') + '.txt')
+$env:COUCHSWITCH_FAKE_POINTER = $pointer
+$env:COUCHSWITCH_GAMEPAD_CURSOR_KEY = 'Software\CouchSwitchTest\GameInput'
 $configKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($configPath)
 $hadConfigKey = $null -ne $configKey
 $backup = @{}
@@ -231,6 +236,7 @@ try {
     $dialog = Wait-Window 'CouchSwitch Settings'
     Assert ([SettingsTestWindow]::Send((Control 215), 326, 0, 0) -eq 254) 'Not all virtual keys are available'
     Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 1) 'Sleep pause default missing'
+    Assert ([SettingsTestWindow]::Send((Control 234), 240, 0, 0) -eq 1) 'Pointer hiding default missing'
 
     Set-Check 211 $true
     Set-Check 212 $false
@@ -247,6 +253,7 @@ try {
     $expected = @{
         Debug=1; TrayIcon=0; PauseOnSleep=0; WidgetPause=0; Autostart=1; SteamSelectKeys=0
         SteamHideXboxButton=0; BtControllerWake=0; XboxModeSkipRestartPrompt=0
+        HideIdleCursor=1; CursorIdleTimeoutMs=2000; HideCursorOnlyInXboxMode=1
         PauseKey=0x79; PauseKeyModifiers=11; ProcessNameToPause='CouchSwitch.exe'
     }
     $saved = Read-Config
@@ -322,6 +329,14 @@ try {
     Assert ($null -eq (Read-RestartAnswer)) 'The stored answer was not removed'
     Assert ((Read-Config).XboxModeSkipRestartPrompt -eq 0) 'Restart prompt setting stayed on'
     Write-Output 'PASS: restart prompt answer stored, removed, and another answer left alone'
+
+    Set-Check 234 $false
+    Apply
+    Assert ((Read-Config).HideIdleCursor -eq 0) 'Pointer hiding was not switched off'
+    Set-Check 234 $true
+    Apply
+    Assert ((Read-Config).HideIdleCursor -eq 1) 'Pointer hiding was not switched back on'
+    Write-Output 'PASS: pointer hiding setting saved both ways'
 
     Assert ([SettingsTestWindow]::Send((Control 231), 240, 0, 0) -eq 0) 'Bluetooth controller wake should start off'
     Assert ([SettingsTestWindow]::Text((Control 232)) -eq '') 'Bluetooth status should be empty while the setting is off'
@@ -453,6 +468,9 @@ finally {
     Remove-Item Env:COUCHSWITCH_ENV_KEY -ErrorAction SilentlyContinue
     Remove-Item Env:COUCHSWITCH_FAKE_BT_WAKE -ErrorAction SilentlyContinue
     Remove-Item Env:COUCHSWITCH_XBOX_DIALOG_KEY -ErrorAction SilentlyContinue
+    Remove-Item Env:COUCHSWITCH_FAKE_POINTER -ErrorAction SilentlyContinue
+    Remove-Item Env:COUCHSWITCH_GAMEPAD_CURSOR_KEY -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $pointer, "$pointer.state" -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $btWake -ErrorAction SilentlyContinue
     if ($app -and -not $app.HasExited) {
         try { Close-App } catch {
