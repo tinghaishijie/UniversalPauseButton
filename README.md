@@ -9,6 +9,7 @@ A small Windows tray app for a PC that is both a desk machine and a console on t
 - **Pause any game**, even during "un-pausable" cutscenes, with **Ctrl+Shift+P**, and automatically while the PC sleeps.
 - **Stream games** on the TV output while the TV itself stays off.
 - **Steam's menus on the Select button**, so the Xbox button can stay with Game Bar.
+- **No stray mouse pointer** on the TV: it is hidden in Xbox Mode while nobody moves it.
 - A **Game Bar widget** to pause, to switch screens and to set the TV volume with a controller.
 
 CouchSwitch grew out of [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton) by Ryan Ries. Its pause feature, which suspends the foreground window's process (or a named process) with `NtSuspendProcess` and resumes it later, is still at the core.
@@ -51,6 +52,9 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | Steam does not see the Xbox button, so it only opens Game Bar (see below). |
 | `BtControllerWake` | DWORD | `0` | 0–1 | A controller paired over Bluetooth may wake the PC from sleep (see below). |
 | `XboxModeSkipRestartPrompt` | DWORD | `0` | 0–1 | Windows enters Xbox Mode without asking to restart first (see below). |
+| `HideIdleCursor` | DWORD | `1` | 0–1 | Hide the mouse pointer in Xbox Mode while nobody moves it (see below). |
+| `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | How long the pointer rests before it is hidden, in milliseconds. |
+| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | `0` hides the resting pointer on the desktop as well, for Windows versions without Xbox Mode. |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -89,6 +93,7 @@ Trigger it from the Game Bar widget's second button (so it works with a controll
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar). The Game Bar widget's third row does the same with a controller |
 | `--stream-start` / `--stream-end` | Stream hooks, see above |
 | `--stream-check` | Logs whether a stream is seen right now (start hook, connected client); exit code 0 if so |
+| `--cursor-check` | Logs what decides whether the resting pointer is hidden: the setting, Xbox Mode, Game Bar's Gamepad Cursor |
 | `--display-check` | Dry run: logs which screens are connected and whether Windows would accept each switch |
 | `--tv-import <config.json>` | Take over the settings of the earlier standalone tool, cec-mote-win |
 
@@ -118,6 +123,14 @@ With *Enter Xbox mode on startup* switched on in Windows Settings, Windows asks 
 
 Windows keeps its answers to these prompts in `HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults`; the setting stores the answer "enter without restarting" (`EnterGamingPostureConfirmation` = 2) there and removes it when turned off. An answer already stored there shows the setting as on. Microsoft does not document this, so a Windows update may change it; it was found in Windows 11 build 26300.
 
+## Hiding the mouse pointer
+
+On the TV nobody holds a mouse, and a pointer left in the middle of the picture is in the way. With **Hide the resting mouse pointer in Xbox Mode** turned on in Settings (`HideIdleCursor`, on by default), the pointer disappears in Xbox Mode once it has rested for two seconds (`CursorIdleTimeoutMs`) and comes back the moment it is moved, by a mouse or by anything else that moves it. On the desktop the pointer is left alone.
+
+Nothing is hidden while Game Bar's **Gamepad Cursor** is on, since steering the pointer with the left stick needs a pointer that stays visible. Game Bar keeps that state in `HKCU\Volatile Environment\GameInput` (`MouseModeActive`); the value is not documented and may change with a Game Bar update, in which case Gamepad Cursor counts as off. `--cursor-check` logs what the app sees.
+
+The pointer is hidden by putting an empty shape in place of the system's pointer shapes, so a program that draws a pointer of its own still shows it. The shapes are put back when the app exits, and the next start repairs a pointer left hidden by a run that was ended by force.
+
 ## Waking the PC with a Bluetooth controller
 
 Windows lets a paired Bluetooth keyboard or mouse wake the PC from sleep, but not a game controller: the controller gets no "Allow this device to wake the computer" switch at all. Turn on **Bluetooth controllers can wake the PC from sleep** in Settings (`BtControllerWake`, off by default) to change that. Then:
@@ -143,6 +156,7 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 - **暂停任意游戏**：即便是无法暂停的过场动画，按 **Ctrl+Shift+P** 即可；电脑睡眠时也会自动暂停。
 - **游戏串流**：在电视输出上串流，而电视本身保持关闭。
 - **用 Select 键打开 Steam 菜单**：把 Xbox 键留给 Game Bar。
+- **电视上不留鼠标指针**：在 Xbox 模式下，没人动鼠标时自动隐藏指针。
 - **Game Bar 小组件**：用手柄暂停游戏、切换屏幕、调电视音量。
 
 CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton)。它的暂停功能仍是核心：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。
@@ -184,6 +198,9 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `SteamHideXboxButton` | DWORD | `0` | 0–1 | 让 Steam 读不到 Xbox 键，Xbox 键只打开 Game Bar（见下文）。 |
 | `BtControllerWake` | DWORD | `0` | 0–1 | 允许用蓝牙配对的手柄把电脑从睡眠中唤醒（见下文）。 |
 | `XboxModeSkipRestartPrompt` | DWORD | `0` | 0–1 | 进入 Xbox 模式时 Windows 不再询问是否先重启（见下文）。 |
+| `HideIdleCursor` | DWORD | `1` | 0–1 | 在 Xbox 模式下，没人动鼠标时隐藏指针（见下文）。 |
+| `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | 指针静止多久后隐藏，单位毫秒。 |
+| `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | 设为 `0` 时在桌面上也隐藏静止的指针，供没有 Xbox 模式的 Windows 版本使用。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
@@ -219,6 +236,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁）。Game Bar 小组件的第三行用手柄做同样的事 |
 | `--stream-start` / `--stream-end` | 串流钩子，见上 |
 | `--stream-check` | 记录此刻是否检测到串流（开始钩子、已连接的客户端）；检测到时退出码为 0 |
+| `--cursor-check` | 记录决定是否隐藏静止指针的几个条件：设置、Xbox 模式、Game Bar 的手柄光标 |
 | `--display-check` | 只检查不执行：记录连接了哪些屏幕、Windows 是否接受每个方向的切换 |
 | `--tv-import <config.json>` | 接管之前的独立工具 cec-mote-win 的设置 |
 
@@ -246,6 +264,14 @@ Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台
 在 Windows 设置里打开“开机进入 Xbox 模式”之后，每次从桌面进入 Xbox 模式，Windows 都会先问要不要重启以提高性能，并且一直等你回答，切换到电视的过程就卡在半路。在 Settings 里打开 **Enter Xbox Mode right away**（`XboxModeSkipRestartPrompt`，默认关闭），Windows 就直接进入 Xbox 模式，相当于你选了“不重启”。开机直接进入 Xbox 模式不受影响。
 
 Windows 把这类提示的答案存在 `HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults` 里；这个开关在那里写入“不重启直接进入”的答案（`EnterGamingPostureConfirmation` = 2），关闭时删除。那里已经存有这个答案时，开关显示为打开。微软没有公开这个机制，Windows 更新之后可能失效；它是在 Windows 11 build 26300 上找到的。
+
+## 隐藏鼠标指针
+
+在电视上没人拿着鼠标，停在画面中间的指针很碍眼。在 Settings 里打开 **Hide the resting mouse pointer in Xbox Mode**（`HideIdleCursor`，默认开启）后，在 Xbox 模式下指针静止两秒（`CursorIdleTimeoutMs`）就会消失，一移动就立刻回来，不管是鼠标还是别的东西移动了它。在桌面上不会动指针。
+
+Game Bar 的**手柄光标**（Gamepad Cursor）打开时不会隐藏，因为用左摇杆操控指针需要指针一直可见。Game Bar 把这个状态存在 `HKCU\Volatile Environment\GameInput`（`MouseModeActive`）里；这个值没有公开文档，Game Bar 更新后可能变化，读不到时按手柄光标关闭处理。`--cursor-check` 会把程序看到的情况写进日志。
+
+隐藏的做法是用一个空白形状替换系统的指针形状，所以自己绘制指针的程序仍会显示它的指针。程序退出时会把形状换回来；如果程序被强行结束而指针还藏着，下次启动时会自动修复。
 
 ## 用蓝牙手柄唤醒电脑
 

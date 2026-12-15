@@ -145,6 +145,7 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="BtWake.c" />
+    <ClCompile Include="Cursor.c" />
     <ClCompile Include="Display.c" />
     <ClCompile Include="Main.c" />
     <ClCompile Include="SteamKeys.c" />
@@ -152,6 +153,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="BtWake.h" />
+    <ClInclude Include="Cursor.h" />
     <ClInclude Include="Display.h" />
     <ClInclude Include="Main.h" />
     <ClInclude Include="Settings.h" />

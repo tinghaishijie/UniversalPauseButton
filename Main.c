@@ -263,6 +263,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		XboxModeSkipRestartPrompt(TRUE);
 	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
+	CursorHideRecover();
+	CursorHideApply(gConfig.HideIdleCursor, gConfig.CursorIdleTimeoutMs, gConfig.HideCursorOnlyInXboxMode);
 	if (gConfig.BtControllerWake)
 	{
 		// Pairing the controller again or a Windows update can undo this without a word.
@@ -451,6 +453,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	}
 
 Exit:
+	// Never leave the system with an invisible pointer.
+	CursorHideApply(FALSE, gConfig.CursorIdleTimeoutMs, gConfig.HideCursorOnlyInXboxMode);
 	if (gIsPaused)
 	{
 		UnpausePreviouslyPausedProcess();
@@ -1295,6 +1299,30 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.XboxModeSkipRestartPrompt
 		},
+		{
+			.Name = L"HideIdleCursor",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 1 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.HideIdleCursor
+		},
+		{
+			.Name = L"CursorIdleTimeoutMs",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 2000 },
+			.MinValue = &(u32) { 200 },
+			.MaxValue = &(u32) { 60000 },
+			.Destination = &gConfig.CursorIdleTimeoutMs
+		},
+		{
+			.Name = L"HideCursorOnlyInXboxMode",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 1 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.HideCursorOnlyInXboxMode
+		},
 	};
 	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
@@ -1514,6 +1542,9 @@ static const SETTING_FIELD gSettingFields[] = {
 	SETTING_FIELD_ENTRY(SteamHideXboxButton, IDC_STEAM_XBOX),
 	SETTING_FIELD_ENTRY(BtControllerWake, IDC_BT_WAKE),
 	SETTING_FIELD_ENTRY(XboxModeSkipRestartPrompt, IDC_XBOX_RESTART),
+	SETTING_FIELD_ENTRY(HideIdleCursor, IDC_HIDE_CURSOR),
+	SETTING_FIELD_ENTRY(CursorIdleTimeoutMs, 0),
+	SETTING_FIELD_ENTRY(HideCursorOnlyInXboxMode, 0),
 	SETTING_FIELD_ENTRY(PauseKey, 0),
 	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
 };
@@ -1723,6 +1754,7 @@ BOOL SaveSettings(const CONFIG* Config)
 	}
 	gConfig = *Config;
 	SteamKeysEnable(gConfig.SteamSelectKeys);
+	CursorHideApply(gConfig.HideIdleCursor, gConfig.CursorIdleTimeoutMs, gConfig.HideCursorOnlyInXboxMode);
 	if (gConfig.WidgetPause)
 	{
 		UpdateWidgetState();
@@ -2555,7 +2587,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_IMPORT,
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_IMPORT,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE
 	};
 	static const struct { const wchar_t* Name; int Command; } Commands[] = {
@@ -2574,6 +2606,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
 		{ L"--stream-check", CMD_STREAM_CHECK },
+		{ L"--cursor-check", CMD_CURSOR_CHECK },
 		{ L"--tv-import", CMD_IMPORT },
 		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
 		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
@@ -2702,6 +2735,15 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			TvLog(L"Stream check: %s. The TV is %s.", Stream,
 				TvStreamIsActive() ? L"kept off after a wake or start" : L"free to turn on");
 			*ExitCode = TvStreamIsActive() ? 0 : 1;
+			break;
+		}
+		case CMD_CURSOR_CHECK:
+		{
+			// Read-only: would the resting pointer be hidden right now?
+			wchar_t Pointer[200];
+			CursorHideDescribe(gConfig.HideIdleCursor, gConfig.HideCursorOnlyInXboxMode, Pointer, _countof(Pointer));
+			TvLog(L"Pointer check: %s.", Pointer);
+			*ExitCode = 0;
 			break;
 		}
 		case CMD_IMPORT:

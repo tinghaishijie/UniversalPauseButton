@@ -112,6 +112,13 @@ try {
     # exists. A Sunshine that happens to run on this PC is not looked at.
     $streamClient = "$Dir\stream.client"
     $env:COUCHSWITCH_FAKE_STREAM = $streamClient
+    # So is the mouse pointer: its position is read from this file, and what the app does
+    # to it is written to <file>.state. Game Bar's Gamepad Cursor is read from a throwaway key.
+    $pointer = "$Dir\pointer.txt"
+    $env:COUCHSWITCH_FAKE_POINTER = $pointer
+    $gamepadCursorKey = 'Software\CouchSwitchTvTest\GameInput'
+    $env:COUCHSWITCH_GAMEPAD_CURSOR_KEY = $gamepadCursorKey
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTvTest', $false)
     $mock = Start-Process powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\MockTv.ps1`" -Port $Port -Psk testkey" -WindowStyle Hidden -PassThru
     if (-not (WaitUntil { try { State | Out-Null; $true } catch { $false } } 15)) { throw 'The mock TV did not start.' }
 
@@ -283,6 +290,45 @@ try {
     $env:COUCHSWITCH_FAKE_PAD = $null
 
     ''
+    'Hiding the resting mouse pointer in Xbox Mode (the pointer is simulated):'
+    function Pointer { try { if (Test-Path "$pointer.state") { Get-Content "$pointer.state" -Raw } else { '' } } catch { '' } }
+    function GamepadCursor([int]$Active) {
+        $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($gamepadCursorKey)
+        $k.SetValue('MouseModeActive', $Active, [Microsoft.Win32.RegistryValueKind]::DWord)
+        $k.Dispose()
+    }
+    SetValue HideIdleCursor 1
+    SetValue CursorIdleTimeoutMs 600
+    Set-Content -Path $pointer -Value '100 100'
+    Remove-Item "$pointer.state" -ErrorAction SilentlyContinue
+    StartApp '1'
+    Check 'in Xbox Mode the resting pointer is hidden' (WaitUntil { (Pointer) -eq 'hidden' } 5)
+    Set-Content -Path $pointer -Value '140 100'
+    Check 'moving it brings it back' (WaitUntil { (Pointer) -eq 'shown' } 3)
+    Check 'it is hidden again once it rests' (WaitUntil { (Pointer) -eq 'hidden' } 5)
+    GamepadCursor 1
+    Check 'Gamepad Cursor switched on: the pointer comes back' (WaitUntil { (Pointer) -eq 'shown' } 4)
+    Start-Sleep -Seconds 2
+    Check 'and stays, however long it rests' ((Pointer) -eq 'shown')
+    GamepadCursor 0
+    Check 'Gamepad Cursor switched off: the pointer is hidden again' (WaitUntil { (Pointer) -eq 'hidden' } 4)
+    Check 'the log says why each time' ((Get-Content $Log -Raw) -match 'The pointer is left alone \(.*Gamepad Cursor on\)' -and (Get-Content $Log -Raw) -match 'The pointer is hidden while it rests \(.*Gamepad Cursor off\)')
+    StopApp
+    Check 'exiting the app leaves a visible pointer' ((Pointer) -eq 'shown')
+    Remove-Item "$pointer.state" -ErrorAction SilentlyContinue
+    StartApp '0'
+    Start-Sleep -Seconds 3
+    Check 'on the desktop the pointer is left alone' (-not (Test-Path "$pointer.state"))
+    StopApp
+    SetValue HideIdleCursor 0
+    StartApp '1'
+    Start-Sleep -Seconds 3
+    Check 'with the setting off the pointer is left alone in Xbox Mode too' (-not (Test-Path "$pointer.state"))
+    StopApp
+    SetValue HideIdleCursor 1
+    Check '--cursor-check' ((Run '--cursor-check') -eq 0 -and (Get-Content $Log -Raw) -match 'Pointer check: hiding switched on; Xbox Mode on; Gamepad Cursor off')
+
+    ''
     'PC start (the app behaves as if the PC had just booted):'
     SetValue TvOnAtStartup 1
     Control 'power=0'
@@ -421,6 +467,9 @@ finally {
     $env:COUCHSWITCH_FAKE_PAD = $null
     $env:COUCHSWITCH_FAKE_FOREGROUND = $null
     $env:COUCHSWITCH_FAKE_STREAM = $null
+    $env:COUCHSWITCH_FAKE_POINTER = $null
+    $env:COUCHSWITCH_GAMEPAD_CURSOR_KEY = $null
+    [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree('Software\CouchSwitchTvTest', $false)
     $env:COUCHSWITCH_DATA_DIR = $null
     if ($target -and -not $target.HasExited) { Stop-Process -Id $target.Id -Force }
     if ($mock -and -not $mock.HasExited) { try { Control 'stop=1' } catch { }; Start-Sleep -Milliseconds 300; if (-not $mock.HasExited) { Stop-Process -Id $mock.Id -Force } }
