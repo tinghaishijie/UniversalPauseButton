@@ -182,6 +182,14 @@ What it does (`App.xaml.cs`, `HomePage.xaml.cs`):
   first if needed. The link is launched from this app rather than by `CouchSwitch.exe`
   because the app in front may hand the front to what it starts, and a background
   program may not.
+- The `windows.gaming:` link says where the user wants to be. Entering Xbox Mode and
+  Game Bar's **Home** button send `windows.gaming:///home`; Game Bar's **Library** button
+  sends `windows.gaming:///library`. The page follows the Big Picture link, 300 ms later,
+  with `steam://open/library` (Big Picture's home page with the recent games) or
+  `steam://open/library/collection/all-games` (the library page, showing every game).
+  Steam has no link to the library page's own "All games" tab. The second link is not
+  held back until Windows reports on the first, because by then the app is being
+  suspended; 300 ms apart also worked when Big Picture was not open yet.
 - Xbox Mode shows one app at a time. When Steam comes to the front (about a second
   later), Windows hides the page's window and suspends the app at once. The app closes
   itself right then, in `OnSuspending`. It must not stay behind suspended: Windows wakes

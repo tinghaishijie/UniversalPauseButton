@@ -25,11 +25,25 @@ namespace CouchSwitch.Widget
     /// program cannot bring Steam forward. Steam starts itself if it is not running.
     ///
     /// Xbox Mode starts the home app again whenever the user goes "home", which simply
-    /// brings Big Picture back.
+    /// brings Big Picture back. The start says where to: Game Bar's Home and Library
+    /// buttons send windows.gaming:///home and windows.gaming:///library, and the page
+    /// then also sends Big Picture to its home page or to the library.
     /// </summary>
     public sealed partial class HomePage : Page
     {
         private const string BigPictureUri = "steam://open/bigpicture";
+
+        // Where Big Picture goes for Game Bar's two buttons (seen in Steam of November
+        // 2026): "open/library" is its home page with the recent games; a collection
+        // opens the library page, and "all-games" is the collection of every game.
+        // Steam has no link to the library page's own "All games" tab.
+        private const string HomePageUri = "steam://open/library";
+        private const string LibraryPageUri = "steam://open/library/collection/all-games";
+
+        // The page link follows the Big Picture link by this much rather than waiting
+        // for Windows to report on the first: by then Steam is in front and this app is
+        // being suspended. 300 ms apart worked also when Big Picture was not open yet.
+        private const int PageLinkDelayMs = 300;
 
         // The page closes once it has been out of the front for this long after Steam
         // was asked. Not at once: while Steam starts, its updater window comes and goes.
@@ -52,6 +66,7 @@ namespace CouchSwitch.Widget
         private bool _asking;             // a launch request is in flight
         private bool _accepted;           // Windows accepted the last request
         private bool _away;               // Windows said the window was deactivated or hidden
+        private string _pageUri;          // where Big Picture should go as well, or null
         private int _repeats;             // repeats sent for the current request
         private long _firstAskMs;         // when Steam was first asked for the current request
         private long _askedMs;            // when Steam was last asked
@@ -61,6 +76,35 @@ namespace CouchSwitch.Widget
         public bool HasAskedSteam
         {
             get { return _accepted; }
+        }
+
+        /// <summary>A request to Steam is still on its way.</summary>
+        public bool IsAsking
+        {
+            get { return _asking; }
+        }
+
+        protected override void OnNavigatedTo(Windows.UI.Xaml.Navigation.NavigationEventArgs e)
+        {
+            base.OnNavigatedTo(e);
+            SetTarget(e.Parameter as string);
+        }
+
+        // target is the path of the windows.gaming: link the app was started with.
+        private void SetTarget(string target)
+        {
+            if (string.Equals(target, "library", StringComparison.OrdinalIgnoreCase))
+            {
+                _pageUri = LibraryPageUri;
+            }
+            else if (string.Equals(target, "home", StringComparison.OrdinalIgnoreCase))
+            {
+                _pageUri = HomePageUri;
+            }
+            else
+            {
+                _pageUri = null;
+            }
         }
 
         public HomePage()
@@ -155,9 +199,10 @@ namespace CouchSwitch.Widget
         /// Called by the app when Xbox Mode starts the home app while this page is still
         /// open: the user asked for home again.
         /// </summary>
-        public void OnHomeRequested(string reason)
+        public void OnHomeRequested(string reason, string target)
         {
             _away = false;
+            SetTarget(target);
             NewRequest(reason);
         }
 
@@ -195,9 +240,30 @@ namespace CouchSwitch.Widget
 
             bool accepted = false;
             string error = null;
+            string pageUri = _pageUri;
+            string pageResult = null;
             try
             {
-                accepted = await Launcher.LaunchUriAsync(new Uri(BigPictureUri));
+                var bigPicture = Launcher.LaunchUriAsync(new Uri(BigPictureUri)).AsTask();
+                if (pageUri != null)
+                {
+                    await System.Threading.Tasks.Task.Delay(PageLinkDelayMs);
+                    var page = Launcher.LaunchUriAsync(new Uri(pageUri)).AsTask();
+                    accepted = await bigPicture;
+                    _accepted = accepted || (_accepted && !showWaiting);
+                    try
+                    {
+                        pageResult = (await page) ? "accepted" : "refused";
+                    }
+                    catch (Exception ex)
+                    {
+                        pageResult = ex.Message;
+                    }
+                }
+                else
+                {
+                    accepted = await bigPicture;
+                }
             }
             catch (Exception ex)
             {
@@ -207,7 +273,8 @@ namespace CouchSwitch.Widget
             _asking = false;
             _accepted = accepted || (_accepted && !showWaiting);
             _askedMs = _clock.ElapsedMilliseconds;
-            Log("asked Steam for Big Picture (" + reason + "): " + (accepted ? "accepted" : "refused") + (error != null ? ", " + error : ""));
+            Log("asked Steam for Big Picture (" + reason + "): " + (accepted ? "accepted" : "refused") + (error != null ? ", " + error : "") +
+                (pageUri != null ? "; then " + pageUri + ": " + pageResult : ""));
 
             if (!accepted && showWaiting)
             {

@@ -105,7 +105,7 @@ To test without a TV, exit the app and run `powershell -NoProfile -ExecutionPoli
 
 ## Steam Big Picture as the home of Xbox Mode
 
-Windows only offers the Xbox app as the home app of Xbox Mode, because Steam does not register itself as one. The Game Bar widget's package (version 1.5 and later) adds a second, tiny app that does: **Steam Big Picture (CouchSwitch)**. Choose it under Windows Settings → Gaming → Full screen experience → home app. From then on, entering Xbox Mode and going "home" in it open Steam's Big Picture (starting Steam if it is not running) instead of the Xbox app.
+Windows only offers the Xbox app as the home app of Xbox Mode, because Steam does not register itself as one. The Game Bar widget's package (version 1.5 and later) adds a second, tiny app that does: **Steam Big Picture (CouchSwitch)**. Choose it under Windows Settings → Gaming → Full screen experience → home app. From then on, entering Xbox Mode and going "home" in it open Steam's Big Picture (starting Steam if it is not running) instead of the Xbox app. Game Bar's **Home** button takes Big Picture to its home page and its **Library** button to the library.
 
 The home app shows one line of text for the moment Steam needs (about a second), and closes itself as soon as Steam is in front. It needs Steam to be installed and Developer Mode to be on (as sideloading the widget does); the main CouchSwitch app does not have to be running for it. To go back, choose Xbox as the home app again. See [`GameBarWidget/README.md`](GameBarWidget/README.md#home-app-for-xbox-mode) for how it works.
 
@@ -254,7 +254,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 ## 把 Steam 大屏幕模式设为 Xbox 模式的主页
 
-Windows 的 Xbox 模式只能选 Xbox 应用做主应用，因为 Steam 没有把自己注册成主应用。Game Bar 小组件的安装包（1.5 及以后的版本）里多了一个很小的应用来做这件事：**Steam Big Picture (CouchSwitch)**。在 Windows 设置 → 游戏 → 全屏体验 → 主应用里选中它，之后进入 Xbox 模式、或在其中回到“主页”时，打开的就是 Steam 大屏幕模式（Steam 没运行时会先启动它），而不是 Xbox 应用。
+Windows 的 Xbox 模式只能选 Xbox 应用做主应用，因为 Steam 没有把自己注册成主应用。Game Bar 小组件的安装包（1.5 及以后的版本）里多了一个很小的应用来做这件事：**Steam Big Picture (CouchSwitch)**。在 Windows 设置 → 游戏 → 全屏体验 → 主应用里选中它，之后进入 Xbox 模式、或在其中回到“主页”时，打开的就是 Steam 大屏幕模式（Steam 没运行时会先启动它），而不是 Xbox 应用。Game Bar 里的“主页”按钮会让大屏幕回到它的主页，“库”按钮会打开游戏库。
 
 这个主应用只在 Steam 出现前显示一行提示（大约一秒），Steam 一到前台它就自己关闭。它需要已安装 Steam，并且打开了开发者模式（旁加载小组件本来就需要）；不要求 CouchSwitch 主程序在运行。想恢复原样，把主应用改回 Xbox 即可。工作原理见 [`GameBarWidget/README.md`](GameBarWidget/README.md#home-app-for-xbox-mode)。
 
