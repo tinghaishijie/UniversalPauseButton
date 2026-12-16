@@ -562,11 +562,21 @@ static void GameKey(const EPIC_GAME* Game, char* Key, size_t KeyCount)
 	sprintf_s(Key, KeyCount, "%s:%s:%s", Game->Namespace, Game->ItemId, Game->AppName);
 }
 
+// Whether the drive a folder is on can be reached. A network path counts as reachable.
+static BOOL DriveIsThere(const wchar_t* Folder)
+{
+	wchar_t Root[4] = L"?:\\";
+	if (Folder[0] == L'\0' || Folder[1] != L':') return(TRUE);
+	Root[0] = Folder[0];
+	return(GetFileAttributesW(Root) != INVALID_FILE_ATTRIBUTES);
+}
+
 // What is installed. The file is a journal: the last line of an installation counts, and
 // when the launcher tidies the file up, an installation that is gone has no line at all.
 // An add-on has its own line, which names the game it belongs to; those are skipped.
-// A file that cannot be read is an error, not "nothing installed": the caller must not
-// take all the shortcuts out of Steam because the launcher was rewriting the file.
+// A file that cannot be read, or is not there, is an error, not "nothing installed": the
+// caller must not take all the shortcuts out of Steam because the launcher was rewriting
+// the file. The same goes for a game on a drive that is not there right now.
 static DWORD ReadInstalled(EPIC_LIBRARY* Library)
 {
 	typedef struct _LATEST { char Id[64]; const char* Line; } LATEST;
@@ -575,6 +585,7 @@ static DWORD ReadInstalled(EPIC_LIBRARY* Library)
 	BYTE* Data = NULL;
 	size_t Size = 0;
 	DWORD Error = ERROR_SUCCESS;
+	DWORD Result = ERROR_SUCCESS;
 	int Count = 0;
 
 	if (swprintf_s(Path, _countof(Path), L"%s\\installations.jsonl", Library->Folder) < 0)
@@ -588,8 +599,9 @@ static DWORD ReadInstalled(EPIC_LIBRARY* Library)
 	}
 	if (Data == NULL)
 	{
-		// No file at all: a launcher that has never installed anything.
-		return(Error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : Error);
+		// No file at all is what a launcher that has never installed anything has, but
+		// also what one in the middle of replacing its file has: like no launcher.
+		return(Error == ERROR_FILE_NOT_FOUND ? ERROR_PATH_NOT_FOUND : Error);
 	}
 	LATEST* Latest = (LATEST*)HeapAlloc(GetProcessHeap(), 0, MAX_INSTALLATIONS * sizeof(LATEST));
 	if (Latest == NULL)
@@ -642,18 +654,30 @@ static DWORD ReadInstalled(EPIC_LIBRARY* Library)
 		{
 			if (*Letter == L'/') *Letter = L'\\';
 		}
-		if (swprintf_s(Full, _countof(Full), L"%s\\%s", Folder, Program) < 0 || !FileExists(Full)) continue;
+		if (swprintf_s(Full, _countof(Full), L"%s\\%s", Folder, Program) < 0) continue;
+		if (!FileExists(Full))
+		{
+			// Deleted by hand, or on a drive that is not there right now (unplugged, still
+			// locked, not mounted yet)? In the second case nothing is known about the game.
+			if (DriveIsThere(Folder)) continue;
+			Result = ERROR_NOT_READY;
+			break;
+		}
 
 		int Index = LibraryFind(Library, Namespace, ItemId, AppName);
 		if (Index < 0) Index = LibraryAdd(Library, Namespace, ItemId, AppName);
-		if (Index < 0) break;
+		if (Index < 0)
+		{
+			Result = ERROR_NOT_ENOUGH_MEMORY;
+			break;
+		}
 		EPIC_GAME* Game = &Library->Games[Index];
 		wcscpy_s(Game->InstallDir, _countof(Game->InstallDir), Folder);
 		wcscpy_s(Game->Executable, _countof(Game->Executable), Full);
 	}
 	HeapFree(GetProcessHeap(), 0, Latest);
 	FreeFile(Data);
-	return(ERROR_SUCCESS);
+	return(Result);
 }
 
 // The name and the pictures of each installed game, from the launcher's catalog.
@@ -1007,6 +1031,8 @@ static int ParseShortcuts(const BYTE* Data, size_t Size, SHORTCUT* Shortcuts, in
 		Shortcut->BodySize = (size_t)(Cursor - Shortcut->Body);
 		Count++;
 	}
+	// The file is written back as this group alone, so nothing else may be in it.
+	if (End - Cursor != 1 || *Cursor != VDF_END) return(-1);
 	return(Count);
 }
 
@@ -1021,7 +1047,8 @@ typedef struct _WANTED
 	char Options[4 * EPIC_ID_COUNT];
 	char Name[EPIC_TITLE_COUNT * 3];
 	char Icon[MAX_PATH * 3];
-	DWORD AppId;
+	DWORD OwnAppId;         // The number this app gives the entry.
+	DWORD AppId;            // The number it has in the account at hand: an entry that is there keeps its own.
 	int Game;               // Index among the installed games.
 	BOOL Matched;
 } WANTED;
@@ -1220,7 +1247,7 @@ static void DeletePictures(const wchar_t* Config, DWORD AppId)
 // ---- bringing Steam's file in line ---------------------------------------------
 
 // One account's file. Wanted is this app's list of entries; AppId and Matched in it are
-// working values for this account.
+// working values, set afresh for each account.
 static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, const char* Exe, const char* StartDir,
 	const EPIC_LIBRARY* Library, EPIC_SYNC_REPORT* Report)
 {
@@ -1259,6 +1286,7 @@ static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, co
 	for (int i = 0; i < WantedCount; i++)
 	{
 		Wanted[i].Matched = FALSE;
+		Wanted[i].AppId = Wanted[i].OwnAppId;
 	}
 	BytesByte(&Out, VDF_GROUP);
 	BytesText(&Out, "shortcuts");
@@ -1345,9 +1373,13 @@ DWORD EpicSteamSync(BOOL Show, EPIC_SYNC_REPORT* Report)
 	char Exe[MAX_PATH * 3 + 4], StartDir[MAX_PATH * 3 + 4], Plain[MAX_PATH * 3];
 
 	ZeroMemory(Report, sizeof(*Report));
-	// The app in the background and a library window may both want to do this.
+	// The app in the background and a one-shot command may both want to do this.
 	HANDLE Lock = CreateMutexW(NULL, FALSE, L"Local\\CouchSwitchEpicSteamSync");
-	if (Lock != NULL) WaitForSingleObject(Lock, 30000);
+	if (Lock != NULL && WaitForSingleObject(Lock, 30000) == WAIT_TIMEOUT)
+	{
+		CloseHandle(Lock);
+		return(ERROR_BUSY);
+	}
 
 	Report->Users = SteamUserFolders(Users, STEAM_MAX_USERS);
 	if (Report->Users == 0)
@@ -1390,7 +1422,7 @@ DWORD EpicSteamSync(BOOL Show, EPIC_SYNC_REPORT* Report)
 			sprintf_s(Entry->Options, sizeof(Entry->Options), "%s%s", LAUNCH_OPTION, Key);
 			sprintf_s(Seed, sizeof(Seed), "couchswitch-epic:%s", Key);
 			// Steam's numbers for non-Steam games have the top bit set.
-			Entry->AppId = Crc32(Seed) | 0x80000000;
+			Entry->OwnAppId = Crc32(Seed) | 0x80000000;
 			Entry->Game = i;
 			ToUtf8(Game->Title, Entry->Name, sizeof(Entry->Name));
 			ToUtf8(Game->Executable, Entry->Icon, sizeof(Entry->Icon));
@@ -1754,8 +1786,9 @@ static DWORD WatchLook(WATCH_STAMP* Stamp, HANDLE* Handles, DWORD Maximum)
 static DWORD WINAPI WatchThread(LPVOID Parameter)
 {
 	WATCH_STAMP Synced;
-	BOOL HaveSynced = FALSE;
 	BOOL WasOn = FALSE;
+	BOOL Force = TRUE;      // Make a pass whether or not the files have changed.
+	BOOL Failed = FALSE;
 	DWORD LastError = ERROR_SUCCESS;
 	UNREFERENCED_PARAMETER(Parameter);
 
@@ -1773,7 +1806,7 @@ static DWORD WINAPI WatchThread(LPVOID Parameter)
 			// that comes in between is not missed.
 			WATCH_STAMP Now;
 			Count += WatchLook(&Now, Handles + Count, _countof(Handles) - Count);
-			if (!WasOn || !HaveSynced || memcmp(&Now, &Synced, sizeof(Now)) != 0)
+			if (Force || !WasOn || memcmp(&Now, &Synced, sizeof(Now)) != 0)
 			{
 				DWORD Result = EpicSteamSync(TRUE, &Report);
 				if (Result != LastError || Report.Changed)
@@ -1781,22 +1814,24 @@ static DWORD WINAPI WatchThread(LPVOID Parameter)
 					EpicSteamLogReport(Result, &Report, TRUE, !WasOn || Result != LastError);
 				}
 				LastError = Result;
+				Failed = Result != ERROR_SUCCESS;
 				// This pass may have written Steam's file itself: note how things are now.
 				HANDLE Unused[1 + STEAM_MAX_USERS];
 				DWORD UnusedCount = WatchLook(&Synced, Unused, _countof(Unused));
 				for (DWORD i = 0; i < UnusedCount; i++) FindCloseChangeNotification(Unused[i]);
-				HaveSynced = Result == ERROR_SUCCESS;
 			}
 			WasOn = TRUE;
-			// Not there (yet), or it failed: look again later without being told.
-			if (!HaveSynced || Count == 1) Timeout = 10 * 60 * 1000;
+			// Not there (yet), or it failed: try again later without being told. Until
+			// then only a change to one of the files themselves leads to another pass;
+			// Steam writes other files in its folder all the time.
+			if (Failed || Count == 1) Timeout = 10 * 60 * 1000;
 		}
 		else if (WasOn)
 		{
 			DWORD Result = EpicSteamSync(FALSE, &Report);
 			EpicSteamLogReport(Result, &Report, FALSE, TRUE);
 			WasOn = FALSE;
-			HaveSynced = FALSE;
+			Failed = FALSE;
 		}
 
 		DWORD Wait = WaitForMultipleObjects(Count, Handles, FALSE, Timeout);
@@ -1804,11 +1839,12 @@ static DWORD WINAPI WatchThread(LPVOID Parameter)
 		{
 			FindCloseChangeNotification(Handles[i]);
 		}
+		Force = Wait == WAIT_OBJECT_0 || Wait == WAIT_TIMEOUT;
 		if (Wait == WAIT_FAILED)
 		{
 			Sleep(5000);
 		}
-		else if (Wait != WAIT_OBJECT_0 && Wait != WAIT_TIMEOUT)
+		else if (!Force)
 		{
 			Sleep(2500);   // A file changed: let whoever is writing it finish.
 		}

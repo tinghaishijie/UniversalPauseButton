@@ -210,6 +210,21 @@ try {
     finally { $lock.Close() }
     Check 'and leaves the entries as they were' (@((ReadShortcuts $Shortcuts) | Where-Object { $_.LaunchOptions -like '--epic-launch*' }).Count -eq 1)
 
+    # ---- nor is a list that is not there, or a game on a drive that is not there -------
+    Rename-Item (Join-Path $Epic 'installations.jsonl') 'installations.jsonl.away'
+    Check 'a pass without the list of installations changes nothing' ((Run '--epic-sync') -eq 1 -and
+        @((ReadShortcuts $Shortcuts) | Where-Object { $_.LaunchOptions -like '--epic-launch*' }).Count -eq 1)
+    Rename-Item (Join-Path $Epic 'installations.jsonl.away') 'installations.jsonl'
+    $free = [char[]]'QRSTUVWXYZ' | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+    if ($free) {
+        $away = Installation 'AAAA' $true "${free}:\Games\Alpha" 'nsa' 'itema' 'AppA' 'bin/Alpha.exe' $null
+        WriteText (Join-Path $Epic 'installations.jsonl') ($header + "`n" + $away + "`n")
+        Check 'a game on a drive that is not there fails the pass' ((Run '--epic-sync') -eq 1)
+        Check 'and keeps its entry and its cover' (@((ReadShortcuts $Shortcuts) | Where-Object { $_.LaunchOptions -like '--epic-launch*' }).Count -eq 1 -and
+            @(Get-ChildItem (Join-Path $Config 'grid')).Count -ge 1)
+        WriteText (Join-Path $Epic 'installations.jsonl') ($installed + "`n")
+    }
+
     # ---- a file that is something else is left alone ------------------------------------
     $other = Join-Path $Steam 'userdata\456\config'
     New-Item -ItemType Directory -Force -Path $other | Out-Null
