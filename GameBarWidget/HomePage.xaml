@@ -1,0 +1,30 @@
+<Page
+    x:Class="CouchSwitch.Widget.HomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark"
+    Background="#FF1B1D21">
+
+    <!-- What Xbox Mode shows for the moment it takes Steam's Big Picture to come to the
+         front: one line of text on a dark screen, and a Retry button if Steam did not
+         open. Sized to be read from the couch. -->
+    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="32">
+        <ProgressRing x:Name="Busy" Width="64" Height="64" IsActive="True" Foreground="#FFD2D5DA" />
+        <TextBlock
+            x:Name="StatusText"
+            FontSize="28"
+            Foreground="#FFF0F1F3"
+            TextAlignment="Center"
+            TextWrapping="WrapWholeWords"
+            MaxWidth="900" />
+        <Button
+            x:Name="RetryButton"
+            Visibility="Collapsed"
+            HorizontalAlignment="Center"
+            MinWidth="240"
+            Height="56"
+            FontSize="22"
+            CornerRadius="6"
+            Click="RetryButton_Click" />
+    </StackPanel>
+</Page>

@@ -155,6 +155,65 @@ the key), then the
 TV's volume and whether it is muted (`-1` each when the TV does not say, as with a
 soundbar). The widget shows a new result in its status line for a few seconds.
 
+## Home app for Xbox Mode
+
+The package holds a second application, `Home`, shown in Windows as **Steam Big Picture
+(CouchSwitch)**. It can be chosen under Windows Settings → Gaming → Full screen
+experience as the home app of Xbox Mode, where Windows otherwise only offers the Xbox app.
+
+What makes Windows offer it (both in `Package.appxmanifest`):
+
+- an app extension named `windows.gamingApp` on the application; the Settings page lists
+  the apps that have one;
+- the custom capability `Microsoft.appCategory.gamingHome_8wekyb3d8bbwe`, backed by
+  `CustomCapability.SCCD` in the package root. The descriptor is not signed
+  (`<Catalog>FFFF</Catalog>`), which Windows accepts with Developer Mode on. Keep the file
+  in exactly this form: a version with an XML comment and a `DeveloperModeOnly` element
+  failed to install (`0xC00CE020`, "cannot register the windows.capability extension").
+
+What it does (`App.xaml.cs`, `HomePage.xaml.cs`):
+
+- Xbox Mode starts the home app when the mode is entered and whenever the user goes home.
+  It does not start it the ordinary way but with a protocol activation, scheme
+  `windows.gaming:` (`OnActivated`, kind `Protocol`). An app that only shows its page in
+  `OnLaunched` stays on its splash screen in Xbox Mode. The app therefore shows the page
+  for every kind of start.
+- The page launches `steam://open/bigpicture`, which opens Big Picture and starts Steam
+  first if needed. The link is launched from this app rather than by `CouchSwitch.exe`
+  because the app in front may hand the front to what it starts, and a background
+  program may not.
+- Xbox Mode shows one app at a time. When Steam comes to the front (about a second
+  later), Windows hides the page's window and suspends the app at once. The app closes
+  itself right then, in `OnSuspending`. It must not stay behind suspended: Windows wakes
+  it when Xbox Mode is left, and a page that then asked Steam again would open Big Picture
+  on the desktop. For the same reason the page never asks Steam because its window was
+  activated or the app resumed, only when it is started or started again.
+- While the page is still showing it asks again 5 and 12 seconds after the first request,
+  and after 20 seconds it shows a **Try again** button; if Windows refuses the link it
+  shows the button at once.
+- Out of Xbox Mode nothing suspends the app, so there it closes two seconds after its
+  window was deactivated.
+
+`Home` is an application of its own rather than a second role of the widget, so that it
+runs in its own process: the widget's process lives inside Game Bar and has no window to
+show. Neither application has a Start menu entry. Both use the same `App` class, which
+reads from its application ID (`...!Home` or `...!App`) which of the two the process is.
+
+The page cannot ask Windows which window is in front: the package is built with .NET
+Native, which refuses P/Invokes outside the UWP API set (`user32.dll!GetForegroundWindow`
+throws `TypeLoadException` at run time). It goes by its window's `Activated` and
+`VisibilityChanged` events, which are reliable in Xbox Mode. On the desktop a page started
+by a background program, with another window in front, is told it is active and is not
+told when Steam covers it, so there it can stay open behind Steam.
+
+Each start writes a few lines to `home.log` in the package's `LocalState` folder: how
+Windows started the app, the window events, whether Windows accepted the link, and when
+the app closed.
+
+The Settings page reads the list of home apps when it opens. A Settings window that was
+already showing the page when the package was installed keeps the old list; close
+Settings and open the page again.
+
 ## Looks
 
 The widget is matched against Game Bar's own widgets as measured on Game Bar 7.326 in
