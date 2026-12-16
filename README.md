@@ -109,6 +109,10 @@ Windows only offers the Xbox app as the home app of Xbox Mode, because Steam doe
 
 The home app shows one line of text for the moment Steam needs (about a second), and closes itself as soon as Steam is in front. It needs Steam to be installed and Developer Mode to be on (as sideloading the widget does); the main CouchSwitch app does not have to be running for it. To go back, choose Xbox as the home app again. See [`GameBarWidget/README.md`](GameBarWidget/README.md#home-app-for-xbox-mode) for how it works.
 
+### Big Picture fills the screen
+
+Big Picture that is opened while Windows is in Xbox Mode does not come up full screen: it sits in the middle of the screen as a borderless window of Big Picture's windowed size (1280 × 800 before scaling). While Xbox Mode is on, the main CouchSwitch app therefore maximizes a Big Picture window that is in front and smaller than its screen, within half a second; Big Picture then draws at the full size. This needs the main app to be running and has no setting. Out of Xbox Mode windows are left alone. `CouchSwitch.exe --steam-check` logs the size of the Big Picture window and of its screen.
+
 ## Steam menus on the Select button
 
 In Xbox Mode the Xbox button opens Game Bar, and Steam's Big Picture wants the same button. With **Select button opens Steam menus** turned on in Settings (`SteamSelectKeys`, off by default), the Xbox button stays with Windows and Steam's two menus move to the controller's View ("Select") button:
@@ -257,6 +261,10 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 Windows 的 Xbox 模式只能选 Xbox 应用做主应用，因为 Steam 没有把自己注册成主应用。Game Bar 小组件的安装包（1.5 及以后的版本）里多了一个很小的应用来做这件事：**Steam Big Picture (CouchSwitch)**。在 Windows 设置 → 游戏 → 全屏体验 → 主应用里选中它，之后进入 Xbox 模式、或在其中回到“主页”时，打开的就是 Steam 大屏幕模式（Steam 没运行时会先启动它），而不是 Xbox 应用。Game Bar 里的“主页”按钮会让大屏幕回到它的主页，“库”按钮会打开游戏库。
 
 这个主应用只在 Steam 出现前显示一行提示（大约一秒），Steam 一到前台它就自己关闭。它需要已安装 Steam，并且打开了开发者模式（旁加载小组件本来就需要）；不要求 CouchSwitch 主程序在运行。想恢复原样，把主应用改回 Xbox 即可。工作原理见 [`GameBarWidget/README.md`](GameBarWidget/README.md#home-app-for-xbox-mode)。
+
+### 让大屏幕铺满屏幕
+
+在 Xbox 模式里打开的大屏幕模式不会全屏：它是屏幕中央的一个无边框窗口，大小是大屏幕的窗口化尺寸（缩放前 1280 × 800）。所以只要 Xbox 模式开着，CouchSwitch 主程序发现前台的大屏幕窗口比屏幕小，就会在半秒内把它最大化，之后大屏幕按整屏大小显示。这需要主程序在运行，没有对应的设置项。不在 Xbox 模式时不会动任何窗口。`CouchSwitch.exe --steam-check` 会在日志里记录大屏幕窗口和所在屏幕的大小。
 
 ## 用 Select 键打开 Steam 菜单
 

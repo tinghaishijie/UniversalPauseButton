@@ -248,6 +248,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	// TV actions are logged to a file; mirror them to the debug console too.
 	TvLogSink = TvLogToDebugConsole;
 	SteamKeysEnable(gConfig.SteamSelectKeys);
+	SteamBigPictureFillStart();
 	if (gConfig.SteamHideXboxButton && !SteamKeysXboxButtonHidden())
 	{
 		// The setting is on but the mapping has gone from the environment: put it back.
