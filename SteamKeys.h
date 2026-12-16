@@ -15,6 +15,11 @@ void SteamKeysEnable(BOOL Enabled);
 // Select-button feature is on.
 DWORD SteamKeysConnectedPads(void);
 
+// Big Picture that is opened while Windows is in Xbox Mode comes up smaller than the
+// screen. This starts a background thread that maximizes such a window while Xbox Mode
+// is on. Safe to call once; does nothing under the test hooks.
+void SteamBigPictureFillStart(void);
+
 // One line for the log: which controllers are visible and how the window in front
 // (and Steam's own window) would be classified. Used by --steam-check.
 void SteamKeysDescribe(wchar_t* Text, size_t TextCount);

@@ -4,12 +4,13 @@
   xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
-  IgnorableNamespaces="uap uap3 mp">
+  xmlns:uap4="http://schemas.microsoft.com/appx/manifest/uap/windows10/4"
+  IgnorableNamespaces="uap uap3 uap4 mp">
 
   <Identity
     Name="49ea3fb1-1591-434f-99ae-afec90b1a17c"
     Publisher="CN=UniversalPauseButton"
-    Version="1.4.2.0" />
+    Version="1.6.0.0" />
 
   <mp:PhoneIdentity PhoneProductId="49ea3fb1-1591-434f-99ae-afec90b1a17c" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 
@@ -73,6 +74,35 @@
         </uap3:Extension>
       </Extensions>
     </Application>
+
+    <!-- The home app for Xbox Mode (the Windows full screen experience): it opens Steam's
+         Big Picture and closes again. Windows Settings > Gaming > Full screen experience
+         offers an app as home app when it has a "windows.gamingApp" app extension and the
+         gamingHome custom capability (see CustomCapability.SCCD). It is an application of
+         its own, not a second role of "App", so that it runs in its own process: the
+         widget's process lives inside Game Bar and has no window of its own to show. -->
+    <Application Id="Home" Executable="$targetnametoken$.exe" EntryPoint="CouchSwitch.Widget.App">
+      <uap:VisualElements
+        DisplayName="Steam Big Picture (CouchSwitch)"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        Description="Opens Steam's Big Picture as the home app of Xbox Mode."
+        BackgroundColor="transparent"
+        AppListEntry="none">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#1B1D21" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension
+            Name="windows.gamingApp"
+            Id="Home"
+            DisplayName="Steam Big Picture (CouchSwitch)"
+            Description="Opens Steam's Big Picture as the home app of Xbox Mode."
+            PublicFolder="Public" />
+        </uap3:Extension>
+      </Extensions>
+    </Application>
   </Applications>
 
   <!-- Metadata Based Marshaling (MBM) proxy/stub registration for the Xbox Game Bar SDK's
@@ -124,5 +154,6 @@
 
   <Capabilities>
     <Capability Name="internetClient" />
+    <uap4:CustomCapability Name="Microsoft.appCategory.gamingHome_8wekyb3d8bbwe" />
   </Capabilities>
 </Package>

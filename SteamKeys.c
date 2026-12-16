@@ -37,6 +37,7 @@
 #include <string.h>
 #include "SteamKeys.h"
 #include "Tv.h"
+#include "Display.h"
 
 #pragma comment(lib, "hid.lib")
 
@@ -941,6 +942,107 @@ DWORD SteamKeysHideXboxButton(BOOL Hide)
 	return(ERROR_SUCCESS);
 }
 
+// ---- Big Picture fills the screen in Xbox Mode -----------------------------
+// Big Picture that is opened while Windows is in Xbox Mode does not come up full screen.
+// Its window is borderless but only as large as Big Picture's windowed size (1280 x 800
+// before scaling: 1942 x 1256 in the middle of a 3840 x 2160 screen at 150 %). Out of
+// Xbox Mode the same request gives a window that fills the screen. Maximizing the window
+// makes it fill the screen, and Big Picture then draws at that size. (Alt+Enter is no
+// help: it leaves Big Picture.) Seen on 2026-12-16 with Windows build 26300 and the Steam
+// client of November 2026.
+//
+// So while Xbox Mode is on, a Big Picture window in front that is smaller than its
+// screen is maximized. Only the window in front is looked at: Xbox Mode shows one app at
+// a time and keeps the others cloaked.
+
+#define FILL_CHECK_MS      500    // How often the window in front is looked at.
+#define FILL_RETRY_MS     5000    // The same window is not maximized again sooner than this.
+
+static volatile LONG gFillStarted = 0;
+
+// The window's size and its screen's; TRUE when the window covers the screen.
+static BOOL FillsItsScreen(HWND Window, RECT* Rect, RECT* Screen)
+{
+	MONITORINFO Monitor = { sizeof(Monitor) };
+	if (!GetWindowRect(Window, Rect) ||
+		!GetMonitorInfoW(MonitorFromWindow(Window, MONITOR_DEFAULTTONEAREST), &Monitor))
+	{
+		// Not known: say it fills, so that nothing is done to the window.
+		SetRectEmpty(Rect);
+		SetRectEmpty(Screen);
+		return(TRUE);
+	}
+	*Screen = Monitor.rcMonitor;
+	return(Rect->left <= Screen->left && Rect->top <= Screen->top &&
+		Rect->right >= Screen->right && Rect->bottom >= Screen->bottom);
+}
+
+static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
+{
+	HWND Tried = NULL;
+	ULONGLONG TriedAt = 0;
+	UNREFERENCED_PARAMETER(Parameter);
+
+	for (;;)
+	{
+		RECT Rect;
+		RECT Screen;
+
+		Sleep(FILL_CHECK_MS);
+		if (!XboxModeQuery())
+		{
+			continue;
+		}
+		HWND Window = GetForegroundWindow();
+		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window) ||
+			FillsItsScreen(Window, &Rect, &Screen))
+		{
+			continue;
+		}
+		ULONGLONG Now = GetTickCount64();
+		if (Window == Tried && Now - TriedAt < FILL_RETRY_MS)
+		{
+			continue;   // Asked a moment ago: give Steam time, and never loop on a window that refuses.
+		}
+		Tried = Window;
+		TriedAt = Now;
+		// Asynchronous, so that a Steam that is busy cannot hold this thread up.
+		ShowWindowAsync(Window, SW_MAXIMIZE);
+		TvLog(L"Steam's Big Picture was %ld x %ld on a %ld x %ld screen in Xbox Mode: maximized it.",
+			Rect.right - Rect.left, Rect.bottom - Rect.top,
+			Screen.right - Screen.left, Screen.bottom - Screen.top);
+	}
+}
+
+void SteamBigPictureFillStart(void)
+{
+	static const wchar_t* Hooks[] = { L"COUCHSWITCH_FAKE_TV_MODE", L"COUCHSWITCH_FAKE_FOREGROUND", L"COUCHSWITCH_FAKE_PAD" };
+	wchar_t Value[4];
+
+	// Under the test hooks Xbox Mode and the window in front are made up, while the
+	// window that would be maximized is a real one on the tester's screen.
+	for (int i = 0; i < _countof(Hooks); i++)
+	{
+		SetLastError(ERROR_SUCCESS);
+		if (GetEnvironmentVariableW(Hooks[i], Value, _countof(Value)) != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND)
+		{
+			return;
+		}
+	}
+	if (!XboxModeAvailable() || InterlockedCompareExchange(&gFillStarted, 1, 0) != 0)
+	{
+		return;
+	}
+	HANDLE Thread = CreateThread(NULL, 0, BigPictureFillThread, NULL, 0, NULL);
+	if (Thread == NULL)
+	{
+		TvLog(L"Could not start the thread that keeps Big Picture full screen (error %lu).", GetLastError());
+		InterlockedExchange(&gFillStarted, 0);
+		return;
+	}
+	CloseHandle(Thread);
+}
+
 // ---- diagnostics -----------------------------------------------------------
 
 typedef struct _FIND_BIG_PICTURE
@@ -971,6 +1073,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	int RawPads = 0;
 	BOOL RawBack = FALSE;
 	BOOL RawOthers = FALSE;
+	wchar_t Size[96] = L"";
 
 	if (!gStarted)
 	{
@@ -1000,15 +1103,25 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 		ProcessBaseName(ProcessId, Front, _countof(Front));
 	}
 	EnumWindows(FindBigPictureProc, (LPARAM)&Find);
+	if (Find.Window != NULL)
+	{
+		RECT Rect;
+		RECT Screen;
+		BOOL Fills = FillsItsScreen(Find.Window, &Rect, &Screen);
+		swprintf_s(Size, _countof(Size), L" (%ld x %ld on a %ld x %ld screen, %s)",
+			Rect.right - Rect.left, Rect.bottom - Rect.top,
+			Screen.right - Screen.left, Screen.bottom - Screen.top,
+			Fills ? L"fills it" : L"does not fill it");
+	}
 
 	swprintf_s(Text, TextCount,
 		L"XInput %s; controllers in slots: %s; controllers seen through Raw Input: %d%s%s; in front: %s (%s); "
-		L"a Steam Big Picture window %s; Steam %s; the Xbox button is %s Steam",
+		L"a Steam Big Picture window %s%s; Steam %s; the Xbox button is %s Steam",
 		gGetState != NULL ? L"available" : L"missing",
 		Connected ? Pads : L"none",
 		RawPads, RawBack ? L" (Select held)" : L"", RawOthers ? L" (another button, the d-pad or a trigger held)" : L"",
 		Front, Kinds[ClassifyWindow(Foreground)],
-		Find.Window != NULL ? L"was found and recognised" : L"was not found",
+		Find.Window != NULL ? L"was found and recognised" : L"was not found", Size,
 		SteamIsRunning() ? L"is running" : L"is not running",
 		SteamKeysXboxButtonHidden() ? L"hidden from" : L"visible to");
 }
