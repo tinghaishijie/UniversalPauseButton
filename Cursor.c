@@ -264,7 +264,7 @@ static BOOL PointerPosition(POINT* Position)
 	{
 		return(ReadFakePosition(Fake, Position));
 	}
-	return(GetCursorPos(Position));   // Fails on the lock screen: then nothing has moved.
+	return(GetCursorPos(Position));   // Fails while the lock screen or an elevation prompt is shown.
 }
 
 // The program is going down on an error: do not take the pointer with it.
@@ -354,6 +354,20 @@ static void Tick(void)
 		}
 		gLastPosition = Position;
 		gHaveLastPosition = TRUE;
+	}
+	else
+	{
+		// The position cannot be read while another desktop is shown: the lock screen,
+		// or an elevation prompt. The pointer's shapes are the same there, so a hidden
+		// pointer would stay hidden however much the mouse is moved. Show it for as
+		// long as that lasts.
+		wchar_t Fake[MAX_PATH];
+		if (!FakePointerPath(Fake, _countof(Fake)))
+		{
+			gLastMoveTick = Now;
+			gHaveLastPosition = FALSE;
+			ShowPointer();
+		}
 	}
 	if (!gHidden && Now - gLastMoveTick >= gIdleTimeoutMs)
 	{

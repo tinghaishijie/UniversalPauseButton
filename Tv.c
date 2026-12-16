@@ -21,6 +21,7 @@
 #include <iphlpapi.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
+#include <wtsapi32.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +32,7 @@
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "wtsapi32.lib")
 
 // Extra entropy mixed into the DPAPI encryption of the pre-shared key. Kept identical
 // to the earlier standalone tool (cec-mote-win) so its saved key can be imported as-is.
@@ -304,8 +306,35 @@ void TvStreamDescribe(wchar_t* Text, size_t TextCount)
 		TvStreamHookIsSet() ? L"has run" : L"has not run", Host);
 }
 
-// A flag left over from before the last reboot does not count: the stream that set
-// it is certainly gone.
+// When the current sign-in began, as a FILETIME value: the later of Windows' start and
+// the user's sign-in. Windows' start alone is not enough: with Fast Startup a shutdown
+// hibernates the kernel, so the tick count carries on across it and "since boot" can be
+// days, although the user's session and everything in it are new.
+ULONGLONG TvSessionStartTime(void)
+{
+	FILETIME Now;
+	ULARGE_INTEGER NowTicks;
+	WTSINFOW* Info = NULL;
+	DWORD Bytes = 0;
+
+	GetSystemTimeAsFileTime(&Now);
+	NowTicks.LowPart = Now.dwLowDateTime;
+	NowTicks.HighPart = Now.dwHighDateTime;
+	ULONGLONG Start = NowTicks.QuadPart - GetTickCount64() * 10000ULL;
+	if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfo, (LPWSTR*)&Info, &Bytes))
+	{
+		if (Info != NULL && Bytes >= sizeof(*Info) &&
+			(ULONGLONG)Info->LogonTime.QuadPart > Start && (ULONGLONG)Info->LogonTime.QuadPart <= NowTicks.QuadPart)
+		{
+			Start = (ULONGLONG)Info->LogonTime.QuadPart;
+		}
+		WTSFreeMemory(Info);
+	}
+	return(Start);
+}
+
+// A flag left over from before this sign-in does not count: the stream that set it is
+// certainly gone.
 BOOL TvStreamHookIsSet(void)
 {
 	wchar_t Path[MAX_PATH];
@@ -315,15 +344,10 @@ BOOL TvStreamHookIsSet(void)
 		return(FALSE);
 	}
 
-	FILETIME Now;
-	GetSystemTimeAsFileTime(&Now);
-	ULARGE_INTEGER NowTicks, WriteTicks;
-	NowTicks.LowPart = Now.dwLowDateTime;
-	NowTicks.HighPart = Now.dwHighDateTime;
+	ULARGE_INTEGER WriteTicks;
 	WriteTicks.LowPart = Info.ftLastWriteTime.dwLowDateTime;
 	WriteTicks.HighPart = Info.ftLastWriteTime.dwHighDateTime;
-	ULONGLONG BootTicks = NowTicks.QuadPart - GetTickCount64() * 10000ULL;
-	if (WriteTicks.QuadPart < BootTicks)
+	if (WriteTicks.QuadPart < TvSessionStartTime())
 	{
 		DeleteFileW(Path);
 		return(FALSE);
@@ -732,6 +756,8 @@ static int JsonError(const char* Json)
 
 // ---- REST API --------------------------------------------------------------
 
+static int GetPowerWithin(const TV_CONFIG* Tv, BOOL* IsOn, DWORD TimeoutMs);
+
 // Calls one JSON-RPC method. Params is the JSON object for the single parameter, or
 // NULL for none. Returns TV_OK, TV_ERR_*, or the TV's own error code (> 0).
 static int TvCall(const TV_CONFIG* Tv, const wchar_t* Service, const char* Method, const char* Params,
@@ -777,10 +803,15 @@ static int TvCall(const TV_CONFIG* Tv, const wchar_t* Service, const char* Metho
 // Needs no key on most models.
 int TvGetPower(const TV_CONFIG* Tv, BOOL* IsOn)
 {
+	return(GetPowerWithin(Tv, IsOn, 2500));
+}
+
+static int GetPowerWithin(const TV_CONFIG* Tv, BOOL* IsOn, DWORD TimeoutMs)
+{
 	char Response[1024];
 	char Status[32];
 	*IsOn = FALSE;
-	int Result = TvCall(Tv, L"system", "getPowerStatus", NULL, Response, sizeof(Response), 2500);
+	int Result = TvCall(Tv, L"system", "getPowerStatus", NULL, Response, sizeof(Response), TimeoutMs);
 	if (Result != TV_OK)
 	{
 		return(Result);
@@ -920,16 +951,23 @@ int TvQuerySystem(const TV_CONFIG* Tv, wchar_t* Model, size_t ModelCount, wchar_
 // something else on it.
 BOOL TvIsShowingPc(const TV_CONFIG* Tv)
 {
+	return(TvIsShowingPcWithin(Tv, 2500));
+}
+
+// The same with a limit on how long each of the two questions to the TV may take, for
+// callers that are short of time (the PC is going to sleep or shutting down).
+BOOL TvIsShowingPcWithin(const TV_CONFIG* Tv, DWORD TimeoutMs)
+{
 	char Response[2048];
 	char Uri[128];
 	char Expected[64];
 	BOOL IsOn = FALSE;
 
-	if (!TvIsConfigured(Tv) || TvGetPower(Tv, &IsOn) != TV_OK || !IsOn)
+	if (!TvIsConfigured(Tv) || GetPowerWithin(Tv, &IsOn, TimeoutMs) != TV_OK || !IsOn)
 	{
 		return(FALSE);
 	}
-	if (TvCall(Tv, L"avContent", "getPlayingContentInfo", NULL, Response, sizeof(Response), 2500) != TV_OK)
+	if (TvCall(Tv, L"avContent", "getPlayingContentInfo", NULL, Response, sizeof(Response), TimeoutMs) != TV_OK)
 	{
 		return(FALSE);   // In an app or on the home screen: no "playing content".
 	}

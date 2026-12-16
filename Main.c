@@ -19,6 +19,7 @@
 #include <sddl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <userenv.h>
 #include <stddef.h>
 #include "Main.h"
 #include "resource.h"
@@ -28,8 +29,12 @@
 #include "EpicSteam.h"
 
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "userenv.lib")
 
 static void TvLogToDebugConsole(const wchar_t* Line);
+static void PauseProcess(u32 ProcessId, BOOL Quiet);
+static BOOL GetWidgetStateFilePath(wchar_t* PathOut, size_t PathOutCount);
+static void UnpauseProcess(BOOL Quiet);
 static u32 WriteRegistrySettings(const CONFIG* Config);
 static BOOL ReadSettingsNumber(HWND Window, int Control, u32 Minimum, u32 Maximum, u32* Value);
 
@@ -285,10 +290,17 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 	}
 
-	// Booted moments ago (rather than started by hand later): bring the TV up with the PC.
+	// The user signed in moments ago (rather than starting the app by hand later): bring
+	// the TV up with the PC. The time since sign-in is used, not the time since Windows
+	// started: with Fast Startup that one is not reset by a shutdown.
 	// COUCHSWITCH_TEST_BOOT=1 lets the tests exercise this path without rebooting.
 	wchar_t TestBoot[4];
-	BOOL JustBooted = GetTickCount64() < 5 * 60 * 1000 ||
+	FILETIME NowTime;
+	ULARGE_INTEGER NowTicks;
+	GetSystemTimeAsFileTime(&NowTime);
+	NowTicks.LowPart = NowTime.dwLowDateTime;
+	NowTicks.HighPart = NowTime.dwHighDateTime;
+	BOOL JustBooted = NowTicks.QuadPart - TvSessionStartTime() < 5ULL * 60 * 1000 * 10000 ||
 		GetEnvironmentVariableW(L"COUCHSWITCH_TEST_BOOT", TestBoot, _countof(TestBoot)) == 1;
 	if (TvIsConfigured(&gConfig.Tv) && gConfig.Tv.OnAtStartup && JustBooted)
 	{
@@ -581,6 +593,15 @@ void HandlePauseKeyPress(void)
 			MsgBox(L"Failed to get PID from foreground window! Error code 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, GetLastError());
 			return;
 		}
+		// On the desktop Game Bar is itself the window in front while its overlay is
+		// open, and that is where the widget's Pause button is pressed. What is meant
+		// is the program that was in front before it. (In Xbox Mode Game Bar does not
+		// become the window in front, so there the game is found directly.)
+		if ((ProcessId == GetCurrentProcessId() || IsGameBarProcessId(ProcessId)) && gLastForegroundProcessId != 0)
+		{
+			DbgPrint(L"Game Bar or this app is in front; pausing the program that was in front before it (PID %d).", gLastForegroundProcessId);
+			ProcessId = gLastForegroundProcessId;
+		}
 	}
 
 	PauseProcessById(ProcessId);
@@ -635,7 +656,8 @@ BOOL IsGameBarProcessId(u32 ProcessId)
 		L"GameBarFTServer.exe",
 		L"GameBarElevatedFT_Alias.exe",
 		L"GameBarPresenceWriter.exe",
-		L"XboxGameBarWidgets.exe"
+		L"XboxGameBarWidgets.exe",
+		L"CouchSwitch.Widget.exe"      // This app's own widget, hosted by Game Bar.
 	};
 
 	HANDLE ProcessSnapshot = NULL;
@@ -679,6 +701,14 @@ BOOL IsGameBarProcessId(u32 ProcessId)
 // Suspends all threads of the given process and records it as the currently paused process.
 void PauseProcessById(u32 ProcessId)
 {
+	PauseProcess(ProcessId, FALSE);
+}
+
+// Quiet: a failure is written to the log instead of shown in a message box. For the
+// sleep and wake handlers, which must not stop at a dialog: nobody is there to close
+// it, and what follows it (turning the TV off or on) would wait for that.
+static void PauseProcess(u32 ProcessId, BOOL Quiet)
+{
 	if (ProcessId == GetCurrentProcessId())
 	{
 		DbgPrint(L"Ignoring pause request for our own settings window.");
@@ -690,7 +720,14 @@ void PauseProcessById(u32 ProcessId)
 	HANDLE ProcessHandle = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, ProcessId);
 	if (ProcessHandle == NULL)
 	{
-		MsgBox(L"Failed to open process %d! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, ProcessId, GetLastError());
+		if (Quiet)
+		{
+			TvLog(L"Could not pause process %lu (error %lu); it keeps running.", ProcessId, GetLastError());
+		}
+		else
+		{
+			MsgBox(L"Failed to open process %d! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, ProcessId, GetLastError());
+		}
 		return;
 	}
 	NtSuspendProcess(ProcessHandle);
@@ -738,7 +775,7 @@ void HandleSystemSuspend(void)
 		return;
 	}
 
-	PauseProcessById(ProcessId);
+	PauseProcess(ProcessId, TRUE);
 	if (gIsPaused)
 	{
 		gPausedBySleep = TRUE;
@@ -758,33 +795,121 @@ void HandleSystemResume(void)
 	if (gIsPaused && gPausedBySleep)
 	{
 		DbgPrint(L"System resumed. Auto-un-pausing process %d.", gPreviouslyPausedProcessId);
-		UnpausePreviouslyPausedProcess();
+		UnpauseProcess(TRUE);
 		gPausedBySleep = FALSE;
 	}
 }
 
 // Creates the named event that lets the Xbox Game Bar widget toggle the pause state.
-// The widget runs inside a UWP AppContainer, so the event's security descriptor grants
-// EVENT_MODIFY_STATE | SYNCHRONIZE (0x100002) to ALL APPLICATION PACKAGES (AC) so the
-// sandboxed widget can open and set it; the interactive user (WD) gets the same rights.
-// A low mandatory-integrity label (S:(ML;;NW;;;LW)) is also applied so the low-integrity
-// AppContainer can obtain write (EVENT_MODIFY_STATE) access; the AC DACL ACE alone is not
-// sufficient under Mandatory Integrity Control. Returns the event handle, or NULL on failure.
+// See CreateWidgetSignalEvent for who may signal it.
 HANDLE CreatePauseSignalEvent(void)
 {
 	return(CreateWidgetSignalEvent(PAUSE_SIGNAL_EVENT_NAME));
 }
 
-// Creates one of the named events the Game Bar widget signals: the pause toggle or
-// the switch-display request. See above for why the security descriptor looks as it does.
+// TRUE when the events that exist were created with the widget's package named in them.
+// FALSE while the widget is not installed: then only the user's own programs may signal,
+// and the events are made again once the widget turns up (RepublishWidgetStateIfMissing).
+static BOOL gWidgetEventsOpenToWidget = FALSE;
+
+// The signed-in user's SID as text, for a security descriptor.
+static BOOL CurrentUserSidString(wchar_t* Text, size_t TextCount)
+{
+	HANDLE Token = NULL;
+	BYTE Buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+	DWORD Size = 0;
+	wchar_t* Sid = NULL;
+	BOOL Ok = FALSE;
+
+	if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+	{
+		return(FALSE);
+	}
+	if (GetTokenInformation(Token, TokenUser, Buffer, sizeof(Buffer), &Size) &&
+		ConvertSidToStringSidW(((TOKEN_USER*)Buffer)->User.Sid, &Sid))
+	{
+		Ok = wcscpy_s(Text, TextCount, Sid) == 0;
+		LocalFree(Sid);
+	}
+	CloseHandle(Token);
+	return(Ok);
+}
+
+// The SID of the widget's package as text. A package's SID follows from its family name,
+// which is the name of its folder under Packages. FALSE while the widget is not installed.
+static BOOL WidgetPackageSidString(wchar_t* Text, size_t TextCount)
+{
+	static const wchar_t Marker[] = L"\\Packages\\";
+	wchar_t Path[MAX_PATH];
+	PSID Sid = NULL;
+	wchar_t* SidText = NULL;
+	BOOL Ok = FALSE;
+
+	if (!GetWidgetStateFilePath(Path, _countof(Path)))
+	{
+		return(FALSE);
+	}
+	wchar_t* Family = wcsstr(Path, Marker);
+	if (Family == NULL)
+	{
+		return(FALSE);
+	}
+	Family += _countof(Marker) - 1;
+	wchar_t* End = wcschr(Family, L'\\');
+	if (End == NULL)
+	{
+		return(FALSE);
+	}
+	*End = L'\0';
+	if (FAILED(DeriveAppContainerSidFromAppContainerName(Family, &Sid)))
+	{
+		return(FALSE);
+	}
+	if (ConvertSidToStringSidW(Sid, &SidText))
+	{
+		Ok = wcscpy_s(Text, TextCount, SidText) == 0;
+		LocalFree(SidText);
+	}
+	FreeSid(Sid);
+	return(Ok);
+}
+
+// Creates one of the named events the Game Bar widget signals: the pause toggle, the
+// switch-display request or a volume button.
+//
+// Signalling one makes this app pause a program, switch screens or change the TV's
+// volume, so only two parties get EVENT_MODIFY_STATE | SYNCHRONIZE (0x100002): the
+// signed-in user (for the tests and for anything the user runs), and the widget's own
+// package. The widget runs inside an AppContainer and is not covered by the user's
+// entry; other packaged apps are not let in. A low mandatory-integrity label
+// (S:(ML;;NW;;;LW)) is applied as well: without it the low-integrity AppContainer cannot
+// get write access, whatever the access list says. Returns the event handle, or NULL.
 HANDLE CreateWidgetSignalEvent(const wchar_t* Name)
 {
 	SECURITY_ATTRIBUTES SecurityAttributes = { 0 };
+	wchar_t User[SECURITY_MAX_SID_STRING_CHARACTERS];
+	wchar_t Package[SECURITY_MAX_SID_STRING_CHARACTERS];
+	wchar_t Descriptor[2 * SECURITY_MAX_SID_STRING_CHARACTERS + 96];
 	SecurityAttributes.nLength = sizeof(SecurityAttributes);
 	SecurityAttributes.bInheritHandle = FALSE;
 
+	if (!CurrentUserSidString(User, _countof(User)))
+	{
+		DbgPrint(L"Could not find the user's SID for widget event '%s'! Error 0x%08lx", Name, GetLastError());
+		return(NULL);
+	}
+	gWidgetEventsOpenToWidget = WidgetPackageSidString(Package, _countof(Package));
+	if (gWidgetEventsOpenToWidget)
+	{
+		swprintf_s(Descriptor, _countof(Descriptor), L"D:(A;;0x100002;;;%s)(A;;0x100002;;;%s)S:(ML;;NW;;;LW)", User, Package);
+	}
+	else
+	{
+		swprintf_s(Descriptor, _countof(Descriptor), L"D:(A;;0x100002;;;%s)S:(ML;;NW;;;LW)", User);
+	}
+
 	if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-			L"D:(A;;0x100002;;;WD)(A;;0x100002;;;AC)S:(ML;;NW;;;LW)",
+			Descriptor,
 			SDDL_REVISION_1,
 			&SecurityAttributes.lpSecurityDescriptor,
 			NULL) == FALSE)
@@ -1090,6 +1215,22 @@ void RepublishWidgetStateIfMissing(void)
 		return; // Widget not installed yet; nothing to publish.
 	}
 
+	// The widget was installed after the events were made: make them again, so that the
+	// widget's package is let in (see CreateWidgetSignalEvent).
+	wchar_t Package[SECURITY_MAX_SID_STRING_CHARACTERS];
+	if (!gWidgetEventsOpenToWidget && gPauseSignalEvent != NULL && WidgetPackageSidString(Package, _countof(Package)))
+	{
+		CloseHandle(gPauseSignalEvent);
+		gPauseSignalEvent = CreatePauseSignalEvent();
+		if (gSwitchSignalEvent != NULL)
+		{
+			CloseHandle(gSwitchSignalEvent);
+		}
+		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
+		CloseVolumeSignalEvents();
+		CreateVolumeSignalEvents();
+	}
+
 	if (GetFileAttributesW(FilePath) == INVALID_FILE_ATTRIBUTES)
 	{
 		UpdateWidgetState();
@@ -1142,7 +1283,13 @@ void GetProcessNameById(u32 ProcessId, wchar_t* Buffer, size_t BufferCount)
 }
 
 void UnpausePreviouslyPausedProcess(void)
-{	
+{
+	UnpauseProcess(FALSE);
+}
+
+// Quiet: see PauseProcess.
+static void UnpauseProcess(BOOL Quiet)
+{
 	HANDLE ProcessHandle = NULL;
 	DbgPrint(L"Pause key pressed. Attempting to un-pause previously paused PID %d.", gPreviouslyPausedProcessId);
 
@@ -1151,7 +1298,14 @@ void UnpausePreviouslyPausedProcess(void)
 	if (ProcessHandle == NULL)
 	{
 		// Maybe the previously paused process was killed, no longer exists?
-		MsgBox(L"Failed to open process %d! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, gPreviouslyPausedProcessId, GetLastError());		
+		if (Quiet)
+		{
+			TvLog(L"Could not resume process %lu (error %lu); it may have ended.", gPreviouslyPausedProcessId, GetLastError());
+		}
+		else
+		{
+			MsgBox(L"Failed to open process %d! Error 0x%08lx", APPNAME L" Error", MB_OK | MB_ICONERROR, gPreviouslyPausedProcessId, GetLastError());
+		}
 	}
 	else
 	{
@@ -2431,7 +2585,16 @@ void TvHandleSuspend(void)
 	// Synchronous on purpose: Windows allows about two seconds before it sleeps.
 	if (gConfig.Tv.OffOnSleep)
 	{
-		TvTurnOff(&gConfig.Tv, 1500, L"PC sleep");
+		// Only a TV that shows this PC is turned off: someone may be watching something
+		// else on it. A TV that does not answer cannot be turned off anyway.
+		if (TvIsShowingPcWithin(&gConfig.Tv, 700))
+		{
+			TvTurnOff(&gConfig.Tv, 1500, L"PC sleep");
+		}
+		else
+		{
+			TvLog(L"PC sleep: the TV is off, showing something else, or not answering; leaving it alone.");
+		}
 	}
 }
 
@@ -2515,6 +2678,12 @@ void TvHandleShutdown(void)
 	if (!TvAutomationAllowed(&gConfig.Tv))
 	{
 		TvLog(L"PC shutdown: leaving the TV alone.");
+		return;
+	}
+	// As on sleep: only a TV that shows this PC is turned off.
+	if (!TvIsShowingPcWithin(&gConfig.Tv, 1000))
+	{
+		TvLog(L"PC shutdown: the TV is off, showing something else, or not answering; leaving it alone.");
 		return;
 	}
 	TvTurnOff(&gConfig.Tv, 1500, L"PC shutdown");
