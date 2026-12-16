@@ -20,6 +20,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <userenv.h>
+#include <powrprof.h>
 #include <stddef.h>
 #include "Main.h"
 #include "resource.h"
@@ -33,6 +34,7 @@
 
 static void TvLogToDebugConsole(const wchar_t* Line);
 static void PauseProcess(u32 ProcessId, BOOL Quiet);
+static void TvResume(BOOL ByUser);
 static BOOL GetWidgetStateFilePath(wchar_t* PathOut, size_t PathOutCount);
 static void UnpauseProcess(BOOL Quiet);
 static u32 WriteRegistrySettings(const CONFIG* Config);
@@ -81,6 +83,41 @@ typedef struct _TV_JOB
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
 BOOL gTvFollowsPc = FALSE;          // Decided at suspend: does this sleep/wake involve the TV?
 BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wake; act once.
+
+// Windows tells this app in two ways that the PC is going to sleep: with a window message,
+// and by calling a function directly from the power manager (see TvPowerNoticeStart). The
+// time is short: on 2026-12-16 the PC was asleep one second after the sleep was asked for,
+// twice, and the TV's command had not gone out by then. The window message is handed
+// from window to window, so it is not counted on alone. Whichever notice comes first
+// deals with the TV, and the other one waits for that and does nothing.
+// gPowerLock also makes the wake-up wait: the direct notice runs on a thread of its own,
+// and when the sleep cuts it short it only finishes after the PC is awake again.
+SRWLOCK gPowerLock = SRWLOCK_INIT;
+BOOL gSleepHandled = FALSE;         // The TV has been dealt with for the sleep in progress.
+HPOWERNOTIFY gPowerNotice = NULL;
+
+// Two clocks read together. The wall clock jumps ahead when the PC wakes; the other one
+// only counts the time the PC was awake. Their difference tells whether the PC has slept.
+typedef struct _POWER_CLOCK
+{
+	ULONGLONG Wall;      // Both in units of 100 ns.
+	ULONGLONG Awake;
+} POWER_CLOCK;
+
+// How the last sleep went, for one line in the log after the wake: when there is no time
+// to turn the TV off, that line is the only way to see where the time went.
+typedef struct _SLEEP_REPORT
+{
+	BOOL Valid;          // The TV took part in that sleep.
+	BOOL Direct;         // The first notice was the power manager's, not the window message.
+	SYSTEMTIME Time;     // When the first notice came.
+	POWER_CLOCK First;
+	ULONGLONG WorkMs;    // Time awake from the first notice until the TV was dealt with.
+	BOOL CutShort;       // The PC was asleep before that was finished.
+	BOOL SecondSeen;     // The other notice came as well...
+	POWER_CLOCK Second;  // ...at this time.
+} SLEEP_REPORT;
+SLEEP_REPORT gSleepReport;
 
 // Windows does not count a controller as a person at the PC. So after a wake that it calls
 // unattended, a worker watches for a controller that comes on - most likely the one that
@@ -218,6 +255,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 
 		gMainWindow = HWnd;
+		TvPowerNoticeStart();
 
 		if (!SetTrayIconEnabled(gConfig.TrayIcon))
 		{
@@ -508,6 +546,7 @@ Exit:
 		gSwitchSignalEvent = NULL;
 	}
 	CloseVolumeSignalEvents();
+	TvPowerNoticeStop();
 	if (gMainWindow != NULL)
 	{
 		DestroyWindow(gMainWindow);
@@ -2235,9 +2274,11 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 				case PBT_APMSUSPEND:
 				{
 					// System is about to enter a low-power (sleep/suspend) state.
-					// Freeze the game first (instant), then deal with the TV.
+					// The TV first: its command has to be on its way before the network
+					// goes down, and Windows leaves very little time. Freezing the game
+					// needs no network.
+					TvHandleSuspend(FALSE);
 					HandleSystemSuspend();
-					TvHandleSuspend();
 					break;
 				}
 				case PBT_APMRESUMEAUTOMATIC:
@@ -2560,42 +2601,165 @@ void HandleVolumeSignal(int Which)
 	CloseHandle(Thread);
 }
 
+static void PowerClockRead(POWER_CLOCK* Clock)
+{
+	FILETIME Now;
+	GetSystemTimeAsFileTime(&Now);
+	Clock->Wall = ((ULONGLONG)Now.dwHighDateTime << 32) | Now.dwLowDateTime;
+	QueryUnbiasedInterruptTime(&Clock->Awake);
+}
+
+static ULONGLONG AwakeMsBetween(const POWER_CLOCK* From, const POWER_CLOCK* To)
+{
+	return((To->Awake - From->Awake) / 10000);
+}
+
+// TRUE when the PC was asleep for a moment between the two readings.
+static BOOL SleptBetween(const POWER_CLOCK* From, const POWER_CLOCK* To)
+{
+	return(To->Wall > From->Wall && To->Wall - From->Wall > To->Awake - From->Awake + 1500ULL * 10000);
+}
+
+// The power manager calls this itself, on a thread of its own, when the PC is about to
+// sleep. Waking up is left to the window messages: there is time enough for those.
+static ULONG CALLBACK PowerNoticeCallback(PVOID Context, ULONG Type, PVOID Setting)
+{
+	UNREFERENCED_PARAMETER(Context);
+	UNREFERENCED_PARAMETER(Setting);
+	if (Type == PBT_APMSUSPEND)
+	{
+		TvHandleSuspend(TRUE);
+	}
+	return(ERROR_SUCCESS);
+}
+
+// Asks for the direct sleep notice, next to the window message (see gPowerLock).
+void TvPowerNoticeStart(void)
+{
+	static DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS Parameters = { PowerNoticeCallback, NULL };
+	gPowerNotice = RegisterSuspendResumeNotification(&Parameters, DEVICE_NOTIFY_CALLBACK);
+	if (gPowerNotice == NULL)
+	{
+		TvLog(L"Windows gave no direct sleep notice (error %lu); the window message is used alone.", GetLastError());
+	}
+}
+
+void TvPowerNoticeStop(void)
+{
+	if (gPowerNotice != NULL)
+	{
+		UnregisterSuspendResumeNotification(gPowerNotice);
+		gPowerNotice = NULL;
+	}
+}
+
 // The PC is about to sleep. Whether the TV takes part is decided now, while the
 // screens are still up, and remembered for the wake-up: right after resume the TV is
 // off, so Windows cannot reliably tell whether it is "the only display".
-void TvHandleSuspend(void)
+// Direct: called by the power manager, not for the window message. Both come for one
+// sleep; the first deals with the TV and the second waits until that is done, so that
+// neither of them lets Windows go on before the TV has its command.
+void TvHandleSuspend(BOOL Direct)
 {
+	POWER_CLOCK Notice;
+	POWER_CLOCK Now;
+	SYSTEMTIME NoticeTime;
+	PowerClockRead(&Notice);
+	GetLocalTime(&NoticeTime);
+
+	AcquireSRWLockExclusive(&gPowerLock);
+	// The other notice of a sleep that has been dealt with. It can even come after the
+	// wake messages, when the sleep was faster than the thread that brings it; the time
+	// the PC was awake since the first notice tells that it still belongs to that sleep.
+	BOOL OtherNoticeOfLastSleep = gSleepReport.First.Awake != 0 && !gSleepReport.SecondSeen &&
+		Direct != gSleepReport.Direct && AwakeMsBetween(&gSleepReport.First, &Notice) < 10000;
+	if (gSleepHandled || OtherNoticeOfLastSleep)
+	{
+		gSleepReport.Second = Notice;
+		gSleepReport.SecondSeen = TRUE;
+		ReleaseSRWLockExclusive(&gPowerLock);
+		return;
+	}
+	gSleepHandled = TRUE;
+	ZeroMemory(&gSleepReport, sizeof(gSleepReport));
+	gSleepReport.Direct = Direct;
+	gSleepReport.Time = NoticeTime;
+	gSleepReport.First = Notice;
+
+	TV_CONFIG Tv = gConfig.Tv;
 	gTvResumeHandled = FALSE;
 	InterlockedIncrement(&gWakeCount);   // Stops a watcher left over from the last wake.
 	gControllerWatched = FALSE;
 	// The start hook's flag only covers the stream it started, and that ends with the
 	// sleep. A client that reconnects after the wake is seen at the streaming host.
 	TvStreamClear();
-	gTvFollowsPc = TvAutomationAllowed(&gConfig.Tv);
+	gTvFollowsPc = TvAutomationAllowed(&Tv);
 	if (!gTvFollowsPc)
 	{
-		if (TvIsConfigured(&gConfig.Tv))
+		if (TvIsConfigured(&Tv))
 		{
 			wchar_t State[320];
-			DisplayDescribe(&gConfig.Tv, State, _countof(State));
+			DisplayDescribe(&Tv, State, _countof(State));
 			TvLog(L"PC sleep: leaving the TV alone (%s).", State);
 		}
-		return;
 	}
-	// Synchronous on purpose: Windows allows about two seconds before it sleeps.
-	if (gConfig.Tv.OffOnSleep)
+	else if (Tv.OffOnSleep)
 	{
+		// Synchronous on purpose: once this returns, Windows goes on to sleep.
 		// Only a TV that shows this PC is turned off: someone may be watching something
 		// else on it. A TV that does not answer cannot be turned off anyway.
-		if (TvIsShowingPcWithin(&gConfig.Tv, 700))
+		BOOL ShowsPc = TvIsOnPcInputWithin(&Tv, 700);
+		PowerClockRead(&Now);
+		if (SleptBetween(&Notice, &Now))
 		{
-			TvTurnOff(&gConfig.Tv, 1500, L"PC sleep");
+			// The sleep cut in before the TV answered, and the PC is awake again. Turning
+			// the TV off now would be turning it off on whoever woke the PC.
+			TvLog(L"PC sleep: the PC was asleep before the TV could be turned off; leaving it on.");
+		}
+		else if (ShowsPc)
+		{
+			TvTurnOff(&Tv, 1500, L"PC sleep");
 		}
 		else
 		{
 			TvLog(L"PC sleep: the TV is off, showing something else, or not answering; leaving it alone.");
 		}
+		PowerClockRead(&Now);
+		gSleepReport.Valid = TRUE;
+		gSleepReport.WorkMs = AwakeMsBetween(&Notice, &Now);
+		gSleepReport.CutShort = SleptBetween(&Notice, &Now);
 	}
+	ReleaseSRWLockExclusive(&gPowerLock);
+}
+
+// One line after the wake about how the sleep before it went. gPowerLock is held.
+static void LogSleepReport(void)
+{
+	const SLEEP_REPORT* Report = &gSleepReport;
+	if (!Report->Valid)
+	{
+		return;
+	}
+
+	const wchar_t* Other = Report->Direct ? L"the window message" : L"the power manager's notice";
+	wchar_t Second[96];
+	if (!Report->SecondSeen)
+	{
+		swprintf_s(Second, _countof(Second), L"%s did not come before the wake", Other);
+	}
+	else if (SleptBetween(&Report->First, &Report->Second))
+	{
+		swprintf_s(Second, _countof(Second), L"%s came only after the wake", Other);
+	}
+	else
+	{
+		swprintf_s(Second, _countof(Second), L"%s came %llu ms later", Other, AwakeMsBetween(&Report->First, &Report->Second));
+	}
+	TvLog(L"The sleep notice came at %02d:%02d:%02d.%03d %s; %s. The TV was dealt with %llu ms after it%s.",
+		Report->Time.wHour, Report->Time.wMinute, Report->Time.wSecond, Report->Time.wMilliseconds,
+		Report->Direct ? L"from the power manager" : L"as a window message", Second, Report->WorkMs,
+		Report->CutShort ? L" - too late: the PC was asleep by then, and that only finished after the wake" : L"");
+	gSleepReport.Valid = FALSE;
 }
 
 // Waits, after a wake that Windows calls unattended, for a controller to come on. One that
@@ -2640,6 +2804,16 @@ void TvHandleControllerAfterWake(LONG Wake)
 // the first. ByUser tells the two apart.
 void TvHandleResume(BOOL ByUser)
 {
+	// A sleep notice that is still being dealt with goes first: see gPowerLock.
+	AcquireSRWLockExclusive(&gPowerLock);
+	gSleepHandled = FALSE;
+	LogSleepReport();
+	TvResume(ByUser);
+	ReleaseSRWLockExclusive(&gPowerLock);
+}
+
+static void TvResume(BOOL ByUser)
+{
 	if (gTvResumeHandled)
 	{
 		return;
@@ -2681,7 +2855,7 @@ void TvHandleShutdown(void)
 		return;
 	}
 	// As on sleep: only a TV that shows this PC is turned off.
-	if (!TvIsShowingPcWithin(&gConfig.Tv, 1000))
+	if (!TvIsOnPcInputWithin(&gConfig.Tv, 1000))
 	{
 		TvLog(L"PC shutdown: the TV is off, showing something else, or not answering; leaving it alone.");
 		return;
@@ -2778,7 +2952,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_IMPORT,
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
 		CMD_EPIC_LAUNCH, CMD_EPIC_SYNC, CMD_EPIC_REMOVE, CMD_EPIC_CHECK, CMD_EPIC_WATCH
 	};
@@ -2799,6 +2973,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
 		{ L"--stream-check", CMD_STREAM_CHECK },
 		{ L"--cursor-check", CMD_CURSOR_CHECK },
+		{ L"--sleep-check", CMD_SLEEP_CHECK },
 		{ L"--tv-import", CMD_IMPORT },
 		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
 		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
@@ -2941,6 +3116,25 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			CursorHideDescribe(gConfig.HideIdleCursor, gConfig.HideCursorOnlyInXboxMode, Pointer, _countof(Pointer));
 			TvLog(L"Pointer check: %s.", Pointer);
 			*ExitCode = 0;
+			break;
+		}
+		case CMD_SLEEP_CHECK:
+		{
+			// Read-only: what would going to sleep do about the TV right now, and how long
+			// do the questions take that come before the TV is turned off? Windows leaves
+			// little time for them. Exit code 0 if the TV would be turned off.
+			wchar_t State[320];
+			DisplayDescribe(Tv, State, _countof(State));
+			ULONGLONG Start = GetTickCount64();
+			BOOL Follows = TvAutomationAllowed(Tv);
+			ULONGLONG AfterMode = GetTickCount64();
+			BOOL Showing = Follows && TvIsOnPcInputWithin(Tv, 700);
+			ULONGLONG AfterTv = GetTickCount64();
+			TvLog(L"Sleep check: %s. The TV takes part: %s (%llu ms). It shows this PC: %s (%llu ms). Going to sleep now would %s.",
+				State, Follows ? L"yes" : L"no", AfterMode - Start,
+				!Follows ? L"not asked" : Showing ? L"yes" : L"no", AfterTv - AfterMode,
+				!Follows || !Tv->OffOnSleep ? L"leave the TV alone" : Showing ? L"turn the TV off" : L"leave the TV alone");
+			*ExitCode = (Follows && Tv->OffOnSleep && Showing) ? 0 : 1;
 			break;
 		}
 		case CMD_EPIC_LAUNCH:
