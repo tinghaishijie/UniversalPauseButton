@@ -14,9 +14,11 @@ FSE, since it's a system-level global hotkey.)
 
 The main `CouchSwitch.exe` creates a named auto-reset event
 `Global\CouchSwitchPause` with a security descriptor that grants
-`EVENT_MODIFY_STATE` to `ALL APPLICATION PACKAGES`, so this sandboxed UWP widget can open
-and signal it (see `CreatePauseSignalEvent` in `Main.c` and the `WidgetPause` registry
-setting). When the button is pressed, the widget calls `OpenEventW` + `SetEvent`, and the
+`EVENT_MODIFY_STATE` to the signed-in user and to this widget's package, so this
+sandboxed UWP widget can open and signal it and other packaged apps cannot (see
+`CreateWidgetSignalEvent` in `Main.c` and the `WidgetPause` registry setting). The
+package's SID follows from its family name; if the widget is installed while the app is
+already running, the app makes its events again within five seconds. When the button is pressed, the widget calls `OpenEventW` + `SetEvent`, and the
 main app's message loop toggles the pause state — exactly as if you had pressed the pause
 hotkey.
 

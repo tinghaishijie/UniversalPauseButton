@@ -222,6 +222,13 @@ try {
     Power $ResumeUser
     Start-Sleep -Seconds 1
     Check 'further wake messages of the same wake do nothing' ((State).requests -eq $before)
+    Control 'hdmi=1'
+    Power $Suspend
+    Check 'sleep leaves a TV alone that is showing another input' ((State).power -and
+        (Get-Content $Log -Raw) -match 'PC sleep: the TV is off, showing something else, or not answering')
+    Power $ResumeAutomatic
+    Power $ResumeUser
+    Check 'and the wake brings it back to HDMI 3' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 10)
     Power $Suspend
     Power $ResumeAutomatic
     Run '--stream-start' | Out-Null

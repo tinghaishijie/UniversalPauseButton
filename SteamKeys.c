@@ -117,7 +117,8 @@ static BOOL IsGameBarName(const wchar_t* Name)
 {
 	static const wchar_t* Names[] = {
 		L"GameBar.exe", L"GameBarFTServer.exe", L"GameBarElevatedFT_Alias.exe",
-		L"GameBarPresenceWriter.exe", L"XboxGameBarWidgets.exe"
+		L"GameBarPresenceWriter.exe", L"XboxGameBarWidgets.exe",
+		L"CouchSwitch.Widget.exe"   // This app's own widget, hosted by Game Bar.
 	};
 	for (size_t i = 0; i < _countof(Names); i++)
 	{
@@ -236,6 +237,33 @@ static BOOL SteamIsRunning(void)
 	return(Running);
 }
 
+// Is Steam in Big Picture, in front or behind a game? Ctrl+1 only means "Steam menu" to
+// a game that Big Picture started: with Steam's desktop client the same keys would just
+// be typed into whatever program is in front (a browser would switch tabs).
+static BOOL CALLBACK FindBigPictureProc(HWND Window, LPARAM Parameter);
+
+static BOOL BigPictureIsOpen(void)
+{
+	static ULONGLONG CheckedAt = 0;
+	static BOOL Open = FALSE;
+	ULONGLONG Now = GetTickCount64();
+	wchar_t Fake[MAX_PATH];
+	HWND Found = NULL;
+
+	if (FakePadPath(Fake, _countof(Fake)))
+	{
+		return(TRUE);
+	}
+	if (CheckedAt != 0 && Now - CheckedAt < 2000)
+	{
+		return(Open);
+	}
+	CheckedAt = Now;
+	EnumWindows(FindBigPictureProc, (LPARAM)&Found);
+	Open = Found != NULL;
+	return(Open);
+}
+
 // ---- sending the shortcut --------------------------------------------------
 
 static void SendCtrlDigit(wchar_t Digit, const wchar_t* Press, const wchar_t* Meaning)
@@ -288,7 +316,7 @@ static void OnLongPress(void)
 	{
 		SendCtrlDigit(L'2', L"long", L"Quick Access Menu");
 	}
-	else if (Kind == FOREGROUND_OTHER && SteamIsRunning())
+	else if (Kind == FOREGROUND_OTHER && SteamIsRunning() && BigPictureIsOpen())
 	{
 		SendCtrlDigit(L'1', L"long", L"Steam menu, from a game");
 	}
@@ -994,7 +1022,9 @@ static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 			continue;
 		}
 		HWND Window = GetForegroundWindow();
-		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window) ||
+		// A window that is already maximized has been given all the room there is, even
+		// where that is less than the whole screen: asking again would never end.
+		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window) || IsZoomed(Window) ||
 			FillsItsScreen(Window, &Rect, &Screen))
 		{
 			continue;
@@ -1021,7 +1051,7 @@ void SteamBigPictureFillStart(void)
 
 	// Under the test hooks Xbox Mode and the window in front are made up, while the
 	// window that would be maximized is a real one on the tester's screen.
-	for (int i = 0; i < _countof(Hooks); i++)
+	for (size_t i = 0; i < _countof(Hooks); i++)
 	{
 		SetLastError(ERROR_SUCCESS);
 		if (GetEnvironmentVariableW(Hooks[i], Value, _countof(Value)) != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND)
@@ -1045,17 +1075,12 @@ void SteamBigPictureFillStart(void)
 
 // ---- diagnostics -----------------------------------------------------------
 
-typedef struct _FIND_BIG_PICTURE
-{
-	HWND Window;
-} FIND_BIG_PICTURE;
-
+// Parameter: where to put the first Big Picture window found (an HWND).
 static BOOL CALLBACK FindBigPictureProc(HWND Window, LPARAM Parameter)
 {
-	FIND_BIG_PICTURE* Find = (FIND_BIG_PICTURE*)Parameter;
 	if (ClassifyWindow(Window) == FOREGROUND_BIG_PICTURE)
 	{
-		Find->Window = Window;
+		*(HWND*)Parameter = Window;
 		return(FALSE);
 	}
 	return(TRUE);
@@ -1066,7 +1091,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	static const wchar_t* Kinds[] = { L"nothing", L"Steam Big Picture", L"ignored (Game Bar or this app)", L"another program" };
 	wchar_t Front[MAX_PATH] = L"?";
 	wchar_t Pads[64] = L"";
-	FIND_BIG_PICTURE Find = { NULL };
+	HWND BigPicture = NULL;
 	HWND Foreground = GetForegroundWindow();
 	DWORD ProcessId = 0;
 	int Connected = 0;
@@ -1102,12 +1127,12 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 		GetWindowThreadProcessId(Foreground, &ProcessId);
 		ProcessBaseName(ProcessId, Front, _countof(Front));
 	}
-	EnumWindows(FindBigPictureProc, (LPARAM)&Find);
-	if (Find.Window != NULL)
+	EnumWindows(FindBigPictureProc, (LPARAM)&BigPicture);
+	if (BigPicture != NULL)
 	{
 		RECT Rect;
 		RECT Screen;
-		BOOL Fills = FillsItsScreen(Find.Window, &Rect, &Screen);
+		BOOL Fills = FillsItsScreen(BigPicture, &Rect, &Screen);
 		swprintf_s(Size, _countof(Size), L" (%ld x %ld on a %ld x %ld screen, %s)",
 			Rect.right - Rect.left, Rect.bottom - Rect.top,
 			Screen.right - Screen.left, Screen.bottom - Screen.top,
@@ -1121,7 +1146,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 		Connected ? Pads : L"none",
 		RawPads, RawBack ? L" (Select held)" : L"", RawOthers ? L" (another button, the d-pad or a trigger held)" : L"",
 		Front, Kinds[ClassifyWindow(Foreground)],
-		Find.Window != NULL ? L"was found and recognised" : L"was not found", Size,
+		BigPicture != NULL ? L"was found and recognised" : L"was not found", Size,
 		SteamIsRunning() ? L"is running" : L"is not running",
 		SteamKeysXboxButtonHidden() ? L"hidden from" : L"visible to");
 }

@@ -67,6 +67,7 @@ namespace CouchSwitch.Widget
         private bool _accepted;           // Windows accepted the last request
         private bool _away;               // Windows said the window was deactivated or hidden
         private string _pageUri;          // where Big Picture should go as well, or null
+        private string _waitingRequest;   // a request that arrived while one was on its way
         private int _repeats;             // repeats sent for the current request
         private long _firstAskMs;         // when Steam was first asked for the current request
         private long _askedMs;            // when Steam was last asked
@@ -214,7 +215,14 @@ namespace CouchSwitch.Widget
         // The user (or Xbox Mode on their behalf) wants Big Picture now.
         private void NewRequest(string reason)
         {
-            if (_asking || (_accepted && _clock.ElapsedMilliseconds - _askedMs < AskAgainGapMs))
+            if (_asking)
+            {
+                // It may be for another page than the request on its way (Library pressed
+                // right after Xbox Mode was entered): send it once that one is through.
+                _waitingRequest = reason;
+                return;
+            }
+            if (_accepted && _clock.ElapsedMilliseconds - _askedMs < AskAgainGapMs)
             {
                 return;
             }
@@ -279,6 +287,14 @@ namespace CouchSwitch.Widget
             if (!accepted && showWaiting)
             {
                 ShowProblem(T("Steam did not open. Check that Steam is installed.", "没能打开 Steam，请确认已安装 Steam。"));
+            }
+
+            if (_waitingRequest != null)
+            {
+                string waiting = _waitingRequest;
+                _waitingRequest = null;
+                _accepted = false;   // Not held back as a repeat: it may name another page.
+                NewRequest(waiting);
             }
         }
 
