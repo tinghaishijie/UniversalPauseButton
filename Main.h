@@ -86,6 +86,7 @@ typedef struct _CONFIG
 	u32 HideIdleCursor;              // The mouse pointer is hidden while nobody moves it. See Cursor.h.
 	u32 CursorIdleTimeoutMs;         // How long the pointer rests before it is hidden.
 	u32 HideCursorOnlyInXboxMode;    // Only hide it in Xbox Mode (0: on the desktop as well).
+	u32 EpicInSteam;                 // Installed Epic Games Store games are listed in Steam. See EpicSteam.h.
 	// TV integration (network control of the TV, monitor <-> TV switching). See Tv.h.
 	TV_CONFIG Tv;
 } CONFIG;
