@@ -954,22 +954,36 @@ BOOL TvIsShowingPc(const TV_CONFIG* Tv)
 	return(TvIsShowingPcWithin(Tv, 2500));
 }
 
-// The same with a limit on how long each of the two questions to the TV may take, for
-// callers that are short of time (the PC is going to sleep or shutting down).
+// The same with a limit on how long each of the two questions to the TV may take.
 BOOL TvIsShowingPcWithin(const TV_CONFIG* Tv, DWORD TimeoutMs)
 {
-	char Response[2048];
-	char Uri[128];
-	char Expected[64];
 	BOOL IsOn = FALSE;
 
 	if (!TvIsConfigured(Tv) || GetPowerWithin(Tv, &IsOn, TimeoutMs) != TV_OK || !IsOn)
 	{
 		return(FALSE);
 	}
+	return(TvIsOnPcInputWithin(Tv, TimeoutMs));
+}
+
+// TRUE when the TV's picture comes from this PC's HDMI input. One question to the TV
+// instead of two, for the moment the PC goes to sleep or shuts down: every question
+// costs time then, and Windows leaves very little. Whether the TV is on is not asked,
+// because a TV that is off answers this question with an error; and should one ever
+// name its input all the same, turning it off again does no harm.
+BOOL TvIsOnPcInputWithin(const TV_CONFIG* Tv, DWORD TimeoutMs)
+{
+	char Response[2048];
+	char Uri[128];
+	char Expected[64];
+
+	if (!TvIsConfigured(Tv))
+	{
+		return(FALSE);
+	}
 	if (TvCall(Tv, L"avContent", "getPlayingContentInfo", NULL, Response, sizeof(Response), TimeoutMs) != TV_OK)
 	{
-		return(FALSE);   // In an app or on the home screen: no "playing content".
+		return(FALSE);   // Off, in an app or on the home screen: no "playing content".
 	}
 	JsonString(Response, "uri", Uri, sizeof(Uri));
 	sprintf_s(Expected, sizeof(Expected), "extInput:hdmi?port=%lu", Tv->HdmiPort);

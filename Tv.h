@@ -49,6 +49,7 @@ int TvGetVolume(const TV_CONFIG* Tv, int* Volume, int* Muted);
 int TvQuerySystem(const TV_CONFIG* Tv, wchar_t* Model, size_t ModelCount, wchar_t* Mac, size_t MacCount);
 BOOL TvIsShowingPc(const TV_CONFIG* Tv);
 BOOL TvIsShowingPcWithin(const TV_CONFIG* Tv, DWORD TimeoutMs);
+BOOL TvIsOnPcInputWithin(const TV_CONFIG* Tv, DWORD TimeoutMs);
 
 // When the current sign-in began (FILETIME units): the later of Windows' start and the
 // user's sign-in.

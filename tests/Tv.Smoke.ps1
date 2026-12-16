@@ -209,10 +209,17 @@ try {
     Power $ResumeUser
     Start-Sleep -Seconds 1
     Check 'stray wake messages without a sleep do nothing' ((State).power)
+    Check '--sleep-check: sleep would turn the TV off, and the check itself does not' ((Run '--sleep-check') -eq 0 -and (State).power)
+    $before = (State).requests
     Power $Suspend
     Check 'sleep turns the TV off' (-not (State).power)
+    Check 'after a single question to the TV' ((State).requests -eq $before + 2)
     Check 'sleep auto-pauses the game' (IsSuspended $target)
+    Power $Suspend
+    Check 'the second notice of the same sleep does nothing' ((State).requests -eq $before + 2)
     Power $ResumeAutomatic
+    Check 'the wake logs how fast the sleep was dealt with' (
+        (Get-Content $Log -Raw) -match 'The sleep notice came at \d\d:\d\d:\d\d\.\d{3} as a window message; .+ The TV was dealt with \d+ ms after it\.')
     Start-Sleep -Seconds 3
     Check 'a wake without a person (Wake-on-LAN) leaves the TV off' (-not (State).power)
     Check 'the game is resumed all the same' (-not (IsSuspended $target))
@@ -223,6 +230,7 @@ try {
     Start-Sleep -Seconds 1
     Check 'further wake messages of the same wake do nothing' ((State).requests -eq $before)
     Control 'hdmi=1'
+    Check '--sleep-check: a TV that is showing another input would be left alone' ((Run '--sleep-check') -eq 1)
     Power $Suspend
     Check 'sleep leaves a TV alone that is showing another input' ((State).power -and
         (Get-Content $Log -Raw) -match 'PC sleep: the TV is off, showing something else, or not answering')

@@ -81,7 +81,7 @@ For a PC that is used both at a desk and as a console on the TV. Windows has no 
 
 Trigger it from the Game Bar widget's second button (so it works with a controller), from the tray menu, or with `CouchSwitch.exe --switch-display`. Xbox Mode is entered and left with Win+F11, the shortcut Windows provides for it. The display settings Windows remembers for each screen (resolution, refresh rate, HDR) are restored.
 
-**The TV follows the PC.** With the TV configured, it turns off when the PC sleeps, and turns on and selects the PC's input when the PC wakes or starts. By default this only happens in **Xbox Mode with the TV as the only display**, so sleeping the PC at your desk never touches a TV someone else is watching. Even then the TV is only turned off, on sleep or shutdown, when it is on and showing this PC's HDMI input: a TV that is showing another input or one of its own apps is left on. Whether the TV takes part is decided when the PC goes to sleep and remembered for the wake-up. Automatic pause on sleep is separate and works in both situations. "Starts" means that the app is started within five minutes of the user signing in. On wake the TV is turned on only once a person is at the PC (keyboard, mouse or power button); a wake by the network or a timer, such as Wake-on-LAN for a stream, leaves it off. Windows does not count a controller as a person, so CouchSwitch also watches for a controller that comes on within two minutes of such a wake, and then turns the TV on as well.
+**The TV follows the PC.** With the TV configured, it turns off when the PC sleeps, and turns on and selects the PC's input when the PC wakes or starts. By default this only happens in **Xbox Mode with the TV as the only display**, so sleeping the PC at your desk never touches a TV someone else is watching. Even then the TV is only turned off, on sleep or shutdown, when it is on and showing this PC's HDMI input: a TV that is showing another input or one of its own apps is left on. Whether the TV takes part is decided when the PC goes to sleep and remembered for the wake-up. Windows leaves an app only a moment between the sleep notice and the sleep itself, so CouchSwitch listens for that notice in two ways (a window message and the power manager's own callback) and acts on whichever comes first; after the wake, the log has a line saying when the notice came and how long the TV took, and `--sleep-check` shows the same without sleeping. Automatic pause on sleep is separate and works in both situations. "Starts" means that the app is started within five minutes of the user signing in. On wake the TV is turned on only once a person is at the PC (keyboard, mouse or power button); a wake by the network or a timer, such as Wake-on-LAN for a stream, leaves it off. Windows does not count a controller as a person, so CouchSwitch also watches for a controller that comes on within two minutes of such a wake, and then turns the TV on as well.
 
 **Setup on the TV:** Settings → Network → Home network → IP control → Authentication: *Normal and Pre-Shared Key*, and set a key; also turn on *Remote start*, or the TV cannot be woken from standby. Then in **TV and display...** use **Find**, enter the key, the HDMI input the PC is on, and **Test connection**. The key is stored encrypted for your Windows account (DPAPI).
 
@@ -97,6 +97,7 @@ Trigger it from the Game Bar widget's second button (so it works with a controll
 | `--stream-start` / `--stream-end` | Stream hooks, see above |
 | `--stream-check` | Logs whether a stream is seen right now (start hook, connected client); exit code 0 if so |
 | `--cursor-check` | Logs what decides whether the resting pointer is hidden: the setting, Xbox Mode, Game Bar's Gamepad Cursor |
+| `--sleep-check` | Logs what going to sleep would do about the TV right now and how long the TV takes to answer; changes nothing; exit code 0 if the TV would be turned off |
 | `--display-check` | Dry run: logs which screens are connected and whether Windows would accept each switch |
 | `--tv-import <config.json>` | Take over the settings of the earlier standalone tool, cec-mote-win |
 
@@ -258,7 +259,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 可以从 Game Bar 小组件的第二个按钮触发（手柄可操作），也可以用托盘菜单，或运行 `CouchSwitch.exe --switch-display`。进出 Xbox 模式用的是 Windows 提供的快捷键 Win+F11。每块屏幕上 Windows 记住的显示设置（分辨率、刷新率、HDR）会被恢复。
 
-**电视跟随电脑。** 配置好电视后，电脑睡眠时关电视，唤醒或开机时开电视并切到电脑的输入。默认只在 **Xbox 模式且电视是唯一显示器**时才这样做，所以在书桌前让电脑睡眠不会影响别人正在看的电视。即便满足这个条件，睡眠或关机时也只在电视开着并且正显示这台电脑的 HDMI 输入时才关它：电视在显示别的输入或它自带的应用时保持不动。是否联动在电脑进入睡眠那一刻判断，并记到唤醒时使用。睡眠时自动暂停是独立的功能，两种情况下都生效。“开机”指的是程序在用户登录后五分钟内启动。唤醒时只有确认有人在电脑前（键盘、鼠标或电源键）才开电视；由网络或定时器唤醒（例如为串流做的网络唤醒）不会开电视。Windows 不把手柄算作“有人”，所以这类唤醒之后的两分钟内如果有手柄开机连上，CouchSwitch 也会开电视。
+**电视跟随电脑。** 配置好电视后，电脑睡眠时关电视，唤醒或开机时开电视并切到电脑的输入。默认只在 **Xbox 模式且电视是唯一显示器**时才这样做，所以在书桌前让电脑睡眠不会影响别人正在看的电视。即便满足这个条件，睡眠或关机时也只在电视开着并且正显示这台电脑的 HDMI 输入时才关它：电视在显示别的输入或它自带的应用时保持不动。是否联动在电脑进入睡眠那一刻判断，并记到唤醒时使用。从收到睡眠通知到电脑真正睡着，Windows 只留给程序很短的时间，所以 CouchSwitch 同时用两种方式等这个通知（窗口消息和电源管理器的直接回调），哪个先到就用哪个；唤醒后日志里会有一行，写明通知何时到达、电视处理用了多久，`--sleep-check` 则不必睡眠就能看到同样的信息。睡眠时自动暂停是独立的功能，两种情况下都生效。“开机”指的是程序在用户登录后五分钟内启动。唤醒时只有确认有人在电脑前（键盘、鼠标或电源键）才开电视；由网络或定时器唤醒（例如为串流做的网络唤醒）不会开电视。Windows 不把手柄算作“有人”，所以这类唤醒之后的两分钟内如果有手柄开机连上，CouchSwitch 也会开电视。
 
 **电视上的设置：** 设置 → 网络 → 家庭网络 → IP 控制 → 认证选“普通和预共享密钥”并设一个密钥；同时打开“远程启动”，否则电视待机后叫不醒。然后在 **TV and display...** 里点 **Find**，填密钥和电脑所接的 HDMI 口，点 **Test connection**。密钥用 Windows 的 DPAPI 按当前账户加密保存。
 
@@ -274,6 +275,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `--stream-start` / `--stream-end` | 串流钩子，见上 |
 | `--stream-check` | 记录此刻是否检测到串流（开始钩子、已连接的客户端）；检测到时退出码为 0 |
 | `--cursor-check` | 记录决定是否隐藏静止指针的几个条件：设置、Xbox 模式、Game Bar 的手柄光标 |
+| `--sleep-check` | 记录此刻睡眠会怎样处理电视，以及电视应答要多久；不做任何改动；会关电视时退出码为 0 |
 | `--display-check` | 只检查不执行：记录连接了哪些屏幕、Windows 是否接受每个方向的切换 |
 | `--tv-import <config.json>` | 接管之前的独立工具 cec-mote-win 的设置 |
 
