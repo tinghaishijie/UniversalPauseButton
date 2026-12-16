@@ -25,6 +25,7 @@
 #include "Settings.h"
 #include "SteamKeys.h"
 #include "BtWake.h"
+#include "EpicSteam.h"
 
 #pragma comment(lib, "shlwapi.lib")
 
@@ -264,6 +265,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		XboxModeSkipRestartPrompt(TRUE);
 	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
+	if (gConfig.EpicInSteam)
+	{
+		// From here on a worker keeps Steam's list of installed Epic games up to date.
+		EpicSteamWatchEnable(TRUE);
+	}
 	CursorHideRecover();
 	CursorHideApply(gConfig.HideIdleCursor, gConfig.CursorIdleTimeoutMs, gConfig.HideCursorOnlyInXboxMode);
 	if (gConfig.BtControllerWake)
@@ -1324,6 +1330,14 @@ u32 LoadRegistrySettings(void)
 			.MaxValue = &(u32) { 1 },
 			.Destination = &gConfig.HideCursorOnlyInXboxMode
 		},
+		{
+			.Name = L"EpicInSteam",
+			.DataType = REG_DWORD,
+			.DefaultValue = &(u32) { 0 },
+			.MinValue = &(u32) { 0 },
+			.MaxValue = &(u32) { 1 },
+			.Destination = &gConfig.EpicInSteam
+		},
 	};
 	MigrateLegacySettings();
 	Result = RegCreateKeyExW(HKEY_CURRENT_USER, L"SOFTWARE\\" APPNAME, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &RegKey, NULL);
@@ -1546,6 +1560,7 @@ static const SETTING_FIELD gSettingFields[] = {
 	SETTING_FIELD_ENTRY(HideIdleCursor, IDC_HIDE_CURSOR),
 	SETTING_FIELD_ENTRY(CursorIdleTimeoutMs, 0),
 	SETTING_FIELD_ENTRY(HideCursorOnlyInXboxMode, 0),
+	SETTING_FIELD_ENTRY(EpicInSteam, IDC_EPIC_STEAM),
 	SETTING_FIELD_ENTRY(PauseKey, 0),
 	SETTING_FIELD_ENTRY(PauseKeyModifiers, 0),
 };
@@ -1753,7 +1768,13 @@ BOOL SaveSettings(const CONFIG* Config)
 		}
 		gDbgConsole = INVALID_HANDLE_VALUE;
 	}
+	BOOL EpicChanged = Config->EpicInSteam != gConfig.EpicInSteam;
 	gConfig = *Config;
+	if (EpicChanged)
+	{
+		// On: Steam's list is filled in and kept up to date. Off: this app's entries are taken out.
+		EpicSteamWatchEnable(gConfig.EpicInSteam);
+	}
 	SteamKeysEnable(gConfig.SteamSelectKeys);
 	CursorHideApply(gConfig.HideIdleCursor, gConfig.CursorIdleTimeoutMs, gConfig.HideCursorOnlyInXboxMode);
 	if (gConfig.WidgetPause)
@@ -2589,7 +2610,8 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
 		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_IMPORT,
-		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE
+		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
+		CMD_EPIC_LAUNCH, CMD_EPIC_SYNC, CMD_EPIC_REMOVE, CMD_EPIC_CHECK, CMD_EPIC_WATCH
 	};
 	static const struct { const wchar_t* Name; int Command; } Commands[] = {
 		{ L"--tv-on", CMD_TV_ON },
@@ -2612,6 +2634,11 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
 		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
 		{ L"--bt-wake-disable", CMD_BT_WAKE_DISABLE },
+		{ L"--epic-launch", CMD_EPIC_LAUNCH },
+		{ L"--epic-sync", CMD_EPIC_SYNC },
+		{ L"--epic-remove", CMD_EPIC_REMOVE },
+		{ L"--epic-check", CMD_EPIC_CHECK },
+		{ L"--epic-watch", CMD_EPIC_WATCH },
 	};
 
 	int Command = -1;
@@ -2747,6 +2774,35 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			*ExitCode = 0;
 			break;
 		}
+		case CMD_EPIC_LAUNCH:
+			// What Steam's entry for an Epic game runs. Stays until the game has ended.
+			*ExitCode = EpicSteamLaunch(Argument);
+			break;
+		case CMD_EPIC_SYNC:
+		case CMD_EPIC_REMOVE:
+		{
+			// Once, by hand: put the Epic games into Steam's list, or take them out again.
+			EPIC_SYNC_REPORT Report;
+			DWORD Synced = EpicSteamSync(Command == CMD_EPIC_SYNC, &Report);
+			EpicSteamLogReport(Synced, &Report, Command == CMD_EPIC_SYNC, TRUE);
+			*ExitCode = Synced == ERROR_SUCCESS ? 0 : 1;
+			break;
+		}
+		case CMD_EPIC_CHECK:
+		{
+			// Read-only: what the Epic Games Launcher and Steam hold right now.
+			wchar_t State[1200];
+			EpicSteamDescribe(State, _countof(State));
+			TvLog(L"Epic check: %s.", State);
+			*ExitCode = 0;
+			break;
+		}
+		case CMD_EPIC_WATCH:
+			// What the app does in the background with the setting on, by itself: keeps Steam's
+			// list up to date until this process is ended. The tests use it.
+			EpicSteamWatchEnable(TRUE);
+			Sleep(INFINITE);
+			break;
 		case CMD_IMPORT:
 		{
 			// Takes over the settings of the earlier standalone tool (cec-mote-win),
