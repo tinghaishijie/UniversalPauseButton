@@ -45,7 +45,7 @@ Studio with the classic **Universal Windows Platform development** tooling.
   - `Microsoft.Gaming.XboxGameBar`
   - `Microsoft.NETCore.UniversalWindowsPlatform`
 
-The images in `Assets\` (and the app icon) are drawn by `..\tools\MakeIcons.ps1`; edit and
+The images in `Assets\` and `GameBar\Icons\` (and the app icon) are drawn by `..\tools\MakeIcons.ps1`; edit and
 rerun that script to change them.
 
 ## Build and sideload (command line)
@@ -157,6 +157,35 @@ the key), then the
 TV's volume and whether it is muted (`-1` each when the TV does not say, as with a
 soundbar). The widget shows a new result in its status line for a few seconds.
 
+## Frame generation row
+
+The fourth row switches Lossless Scaling on and off for the game: its scaling, which is
+where its generated frames come from. It is only there when Lossless Scaling is installed.
+The press signals `Global\CouchSwitchFrameGen` (see `Main.h`), and the main app presses
+Lossless Scaling's own keyboard shortcut, read from Lossless Scaling's settings. Lossless
+Scaling acts on the window in front. When that is Game Bar itself, as it can be on the
+desktop, the app waits until Game Bar has closed; a second press while it waits takes the
+request back. See "Frame generation from the controller" in the main README.
+
+The app publishes one more line in `state.dat` for the row, line 7, as three numbers. The
+first is what Lossless Scaling allows right now: `0` not installed (the row is not shown,
+as with an app that does not write the line), `1` not running, `2` running, `3` scaling
+(the row is drawn "on"), `4` a press is waiting for Game Bar to close. The second counts
+the presses that have ended, and the third says how the last one ended (`0` sent; the
+other values are in `..\FrameGen.h`). The widget shows a new result in its status line for
+a few seconds.
+
+## Icon in Game Bar
+
+Game Bar shows a widget's icon in its bar, its widget list and the widget's title bar. It
+takes the icon from the `Icons` folder of the widget's public folder (`GameBar`, the
+`PublicFolder` in `Package.appxmanifest`): `icon.targetsize-N.png` on dark surfaces and
+`icon.light.targetsize-N.png` on light ones, for N = 16, 20, 24, 32, 44 and 256. The first
+set is the couch in white, the second the same in black. Both are needed: the bar draws
+the widget that is open on a light tile, and with only a white icon (or none, when Game
+Bar falls back to the package's logo) the couch stays white there while the icons around
+it turn black.
+
 ## Home app for Xbox Mode
 
 The package holds a second application, `Home`, shown in Windows as **Steam Big Picture
@@ -233,13 +262,17 @@ full-width 48px buttons with a centred icon and label, 6px corners, 18px text an
 side, 8px apart, the middle one twice as wide. It takes its theme and background opacity from
 Game Bar (`RequestedTheme`, `RequestedOpacity`); the light theme colours mirror the dark
 ones and have not been compared against Game Bar. While something is paused the first
-row is drawn inverted (light with dark text), like a Game Bar control that is "on". On a
-Chinese system the texts are shown in Chinese.
+row is drawn inverted (light with dark text), like a Game Bar control that is "on"; so is
+the fourth row while Lossless Scaling scales. The light fill is a plate inside the row and
+the dark text is set on the icon and the label themselves, not on the row: the stock button
+template swaps the row's own fill for its hover and pressed fills, and after the row has
+been under the pointer its text colour no longer reaches the label. The window is 64px taller than with three
+rows, to hold the fourth. On a Chinese system the texts are shown in Chinese.
 
 ## Controller focus
 
 Moving down from the second row lands on the middle button of the volume row; left and
-right move along that row. Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
+right move along that row, and up from the fourth row lands on the middle button too. Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
 focus and then forwards the key press that caused the move (2 to 6 ms later), which
 used to carry the focus on to the second row; the widget drops that one key press.
 

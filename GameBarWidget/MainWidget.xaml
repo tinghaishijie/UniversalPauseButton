@@ -91,6 +91,21 @@
                 <Setter Property="Interval" Value="150" />
             </Style>
 
+            <!-- A row that can be drawn "on": its content fills the row, so that the plate
+                 in it (see OnPlate below) covers the whole of it. -->
+            <Style x:Key="RowToggleButton" TargetType="Button" BasedOn="{StaticResource RowButton}">
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            </Style>
+            <!-- The light fill of a row that is "on". It lies over the row's own fill, which
+                 the stock template changes with the pointer and while pressed. -->
+            <Style x:Key="OnPlate" TargetType="Border">
+                <Setter Property="CornerRadius" Value="5" />
+                <Setter Property="Background" Value="{ThemeResource RowOnFill}" />
+                <Setter Property="Visibility" Value="Collapsed" />
+            </Style>
+
             <Style x:Key="RowIcon" TargetType="FontIcon">
                 <Setter Property="FontFamily" Value="Segoe Fluent Icons,Segoe MDL2 Assets" />
                 <Setter Property="FontSize" Value="20" />
@@ -111,11 +126,14 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Button x:Name="PauseButton" Grid.Row="0" Style="{StaticResource RowButton}" Click="PauseButton_Click">
-                <StackPanel Orientation="Horizontal" Spacing="10">
-                    <FontIcon x:Name="ButtonIcon" Style="{StaticResource RowIcon}" Glyph="&#xE769;" />
-                    <TextBlock x:Name="ButtonText" Text="Pause" VerticalAlignment="Center" />
-                </StackPanel>
+            <Button x:Name="PauseButton" Grid.Row="0" Style="{StaticResource RowToggleButton}" Click="PauseButton_Click">
+                <Grid>
+                    <Border x:Name="PauseOnPlate" Style="{StaticResource OnPlate}" />
+                    <StackPanel x:Name="PauseContent" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <FontIcon x:Name="ButtonIcon" Style="{StaticResource RowIcon}" Glyph="&#xE769;" />
+                        <TextBlock x:Name="ButtonText" Text="Pause" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Grid>
             </Button>
 
             <!-- Moves the picture between the desk monitor and the TV. Going to the TV also
@@ -155,14 +173,30 @@
                 </RepeatButton>
             </Grid>
 
-            <TextBlock x:Name="StatusText"
-                       Grid.Row="3"
-                       FontSize="15"
-                       Foreground="{ThemeResource SecondaryText}"
-                       TextWrapping="Wrap"
-                       MaxLines="2"
-                       TextTrimming="CharacterEllipsis"
-                       Text="" />
+            <!-- The fourth row and the status line share a panel, so that the row leaves no
+                 gap behind when it is not shown. -->
+            <StackPanel Grid.Row="3" Spacing="16">
+                <!-- Lossless Scaling (frame generation and scaling) on or off for the game in
+                     front. The app presses Lossless Scaling's own shortcut, once Game Bar is
+                     out of the way. Only shown when Lossless Scaling is installed. -->
+                <Button x:Name="FrameGenButton" Style="{StaticResource RowToggleButton}" Click="FrameGenButton_Click" Visibility="Collapsed">
+                    <Grid>
+                        <Border x:Name="FrameGenOnPlate" Style="{StaticResource OnPlate}" />
+                        <StackPanel x:Name="FrameGenContent" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <FontIcon Style="{StaticResource RowIcon}" Glyph="&#xE945;" />
+                            <TextBlock x:Name="FrameGenText" Text="Frame generation" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <TextBlock x:Name="StatusText"
+                           FontSize="15"
+                           Foreground="{ThemeResource SecondaryText}"
+                           TextWrapping="Wrap"
+                           MaxLines="2"
+                           TextTrimming="CharacterEllipsis"
+                           Text="" />
+            </StackPanel>
         </Grid>
     </Grid>
 </Page>

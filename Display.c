@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Display.h"
+#include "FrameGen.h"
 
 // ---- Xbox Mode -------------------------------------------------------------
 
@@ -546,5 +547,7 @@ BOOL DisplaySwitchMode(const TV_CONFIG* Tv, int Target)
 
 	DisplayDescribe(Tv, State, _countof(State));
 	TvLog(L"Switched to the %s. Now: %s.", ToTv ? L"TV" : L"monitor", State);
+	// The screens differ in refresh rate: Lossless Scaling's target frame rate goes along.
+	FrameGenFollowScreen(Tv, ToTv);
 	return(TRUE);
 }

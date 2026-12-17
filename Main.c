@@ -81,6 +81,8 @@ typedef struct _TV_JOB
 	TV_CONFIG Tv;           // Snapshot, so the worker never reads gConfig.
 } TV_JOB;
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
+HANDLE gFrameGenSignalEvent = NULL; // ...and this to press Lossless Scaling's shortcut.
+int gFrameGenPublished = -1;        // The frame generation state the widget was last told.
 BOOL gTvFollowsPc = FALSE;          // Decided at suspend: does this sleep/wake involve the TV?
 BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wake; act once.
 
@@ -284,6 +286,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	{
 		gPauseSignalEvent = CreatePauseSignalEvent();
 		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
+		gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
 		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 		UpdateWidgetState();
@@ -403,8 +406,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		DWORD HandleCount = 0;
 		DWORD PauseIndex = MAXDWORD;
 		DWORD SwitchIndex = MAXDWORD;
+		DWORD FrameGenIndex = MAXDWORD;
 		DWORD VolumeIndex[VOLUME_EVENT_COUNT];
-		HANDLE WaitHandles[2 + VOLUME_EVENT_COUNT];
+		HANDLE WaitHandles[3 + VOLUME_EVENT_COUNT];
 		if (gPauseSignalEvent != NULL)
 		{
 			PauseIndex = HandleCount;
@@ -414,6 +418,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		{
 			SwitchIndex = HandleCount;
 			WaitHandles[HandleCount++] = gSwitchSignalEvent;
+		}
+		if (gFrameGenSignalEvent != NULL)
+		{
+			FrameGenIndex = HandleCount;
+			WaitHandles[HandleCount++] = gFrameGenSignalEvent;
 		}
 		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
 		{
@@ -480,6 +489,15 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			DbgPrint(L"Switch-display signal received from Game Bar widget.");
 			StartTvJob(TV_JOB_SWITCH_TOGGLE);
 		}
+		else if (FrameGenIndex != MAXDWORD && WaitResult == WAIT_OBJECT_0 + FrameGenIndex)
+		{
+			// The widget's frame generation row: press Lossless Scaling's shortcut for the
+			// game, once Game Bar is out of the way. The widget is told that the press is
+			// waiting, and again (WM_APP_TV_STATE) when it has gone out.
+			DbgPrint(L"Frame generation signal received from Game Bar widget.");
+			FrameGenRequest(gMainWindow, WM_APP_TV_STATE);
+			UpdateWidgetState();
+		}
 		else if (VolumeSignal >= 0)
 		{
 			// The widget's volume row: one step down or up, or mute on or off.
@@ -505,6 +523,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			{
 				LastWidgetCheckTick = NowTick;
 				RepublishWidgetStateIfMissing();
+				// Lossless Scaling started or ended since the widget was last told.
+				if (FrameGenState() != gFrameGenPublished)
+				{
+					UpdateWidgetState();
+				}
 			}
 		}
 	}
@@ -544,6 +567,11 @@ Exit:
 	{
 		CloseHandle(gSwitchSignalEvent);
 		gSwitchSignalEvent = NULL;
+	}
+	if (gFrameGenSignalEvent != NULL)
+	{
+		CloseHandle(gFrameGenSignalEvent);
+		gFrameGenSignalEvent = NULL;
 	}
 	CloseVolumeSignalEvents();
 	TvPowerNoticeStop();
@@ -1176,6 +1204,7 @@ static BOOL GetWidgetStateFilePath(wchar_t* PathOut, size_t PathOutCount)
 //   line 1: "0" (running) or "1" (paused)
 //   line 2: the paused process's executable name (empty when running)
 //   lines 3 to 6: the screen in use and the TV volume row, described below
+//   line 7: the frame generation row, described below
 // The widget reads this via ApplicationData.Current.LocalFolder. Safe to call anytime;
 // silently does nothing if the widget package isn't installed.
 void UpdateWidgetState(void)
@@ -1200,13 +1229,21 @@ void UpdateWidgetState(void)
 	VOLUME_REPORT Report = gVolumeReport;
 	ReleaseSRWLockShared(&gVolumeReportLock);
 
+	// Line 7 is the frame generation row: what Lossless Scaling allows right now (see
+	// FRAMEGEN_NONE and the names after it), then the number of the last press that has
+	// ended and how it ended (FRAMEGEN_SENT and the names after it).
+	FRAMEGEN_REPORT FrameGen;
+	FrameGenGetReport(&FrameGen);
+	gFrameGenPublished = FrameGen.State;
+
 	// Starts with the UTF-16 LE byte order mark so the widget can read it as Unicode.
-	wchar_t Contents[280];
-	int Length = swprintf_s(Contents, _countof(Contents), L"\xFEFF%d\n%s\n%s\n%d\n%d\n%ld %d %d %d %d",
+	wchar_t Contents[320];
+	int Length = swprintf_s(Contents, _countof(Contents), L"\xFEFF%d\n%s\n%s\n%d\n%d\n%ld %d %d %d %d\n%d %ld %d",
 		gIsPaused ? 1 : 0, gIsPaused ? gPausedProcessName : L"",
 		DisplayTvIsOnly(&gConfig.Tv) ? L"tv" : L"monitor", gSwitchBusy ? 1 : 0,
 		TvIsConfigured(&gConfig.Tv) ? 1 : 0,
-		Report.Sequence, Report.Kind, Report.Result, Report.Level, Report.Muted);
+		Report.Sequence, Report.Kind, Report.Result, Report.Level, Report.Muted,
+		FrameGen.State, FrameGen.Sequence, FrameGen.Result);
 	if (Length < 0)
 	{
 		return;
@@ -1266,6 +1303,11 @@ void RepublishWidgetStateIfMissing(void)
 			CloseHandle(gSwitchSignalEvent);
 		}
 		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
+		if (gFrameGenSignalEvent != NULL)
+		{
+			CloseHandle(gFrameGenSignalEvent);
+		}
+		gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
 		CloseVolumeSignalEvents();
 		CreateVolumeSignalEvents();
 	}
@@ -1934,6 +1976,10 @@ BOOL SaveSettings(const CONFIG* Config)
 		{
 			gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
 		}
+		if (gFrameGenSignalEvent == NULL)
+		{
+			gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
+		}
 		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 	}
@@ -1949,6 +1995,11 @@ BOOL SaveSettings(const CONFIG* Config)
 		{
 			CloseHandle(gSwitchSignalEvent);
 			gSwitchSignalEvent = NULL;
+		}
+		if (gFrameGenSignalEvent != NULL)
+		{
+			CloseHandle(gFrameGenSignalEvent);
+			gFrameGenSignalEvent = NULL;
 		}
 		CloseVolumeSignalEvents();
 		DeleteWidgetStateFile();
@@ -2927,6 +2978,7 @@ static int StreamStart(void)
 		{
 			XboxModeSet(TRUE, 10000);
 			TvLog(L"Stream started: picture on the TV output, Xbox Mode, TV off. Before: %s.", State);
+			FrameGenFollowScreen(Tv, TRUE);
 		}
 	}
 	else if (!TvAutomationAllowed(Tv) && !(TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) && TvIsShowingPc(Tv)))
@@ -2953,6 +3005,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
 		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
+		CMD_FRAMEGEN_CHECK, CMD_FRAMEGEN_TOGGLE, CMD_FRAMEGEN_TARGET, CMD_FRAMEGEN_TARGET_ELEVATED,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
 		CMD_EPIC_LAUNCH, CMD_EPIC_SYNC, CMD_EPIC_REMOVE, CMD_EPIC_CHECK, CMD_EPIC_WATCH
 	};
@@ -2974,6 +3027,10 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-check", CMD_STREAM_CHECK },
 		{ L"--cursor-check", CMD_CURSOR_CHECK },
 		{ L"--sleep-check", CMD_SLEEP_CHECK },
+		{ L"--framegen-check", CMD_FRAMEGEN_CHECK },
+		{ L"--framegen-toggle", CMD_FRAMEGEN_TOGGLE },
+		{ L"--framegen-target", CMD_FRAMEGEN_TARGET },
+		{ L"--framegen-target-elevated", CMD_FRAMEGEN_TARGET_ELEVATED },
 		{ L"--tv-import", CMD_IMPORT },
 		{ L"--bt-wake-status", CMD_BT_WAKE_STATUS },
 		{ L"--bt-wake-enable", CMD_BT_WAKE_ENABLE },
@@ -3021,6 +3078,16 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		// about this app's settings, so those are not loaded: the administrator may be
 		// another account. The exit code is the result that BtWakeChange hands back.
 		*ExitCode = (int)BtWakeApply(Command == CMD_BT_WAKE_ENABLE);
+		return(TRUE);
+	}
+
+	if (Command == CMD_FRAMEGEN_TARGET_ELEVATED)
+	{
+		// What --framegen-target runs with administrator rights when Lossless Scaling runs
+		// with them: end it, write its settings, start it again. Everything it needs is in
+		// its arguments, so this app's settings are not loaded: the administrator may be
+		// another account.
+		*ExitCode = FrameGenSetTargetElevated(Argument);
 		return(TRUE);
 	}
 
@@ -3116,6 +3183,36 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			CursorHideDescribe(gConfig.HideIdleCursor, gConfig.HideCursorOnlyInXboxMode, Pointer, _countof(Pointer));
 			TvLog(L"Pointer check: %s.", Pointer);
 			*ExitCode = 0;
+			break;
+		}
+		case CMD_FRAMEGEN_CHECK:
+		{
+			// Read-only: is Lossless Scaling there for the widget's frame generation row, is
+			// it scaling, and what is its shortcut? Exit code 0 if a press would go out.
+			wchar_t State[512];
+			FrameGenDescribe(State, _countof(State));
+			TvLog(L"Frame generation check: %s.", State);
+			*ExitCode = (FrameGenState() == FRAMEGEN_OFF || FrameGenState() == FRAMEGEN_ON) ? 0 : 1;
+			break;
+		}
+		case CMD_FRAMEGEN_TOGGLE:
+			// Presses Lossless Scaling's shortcut now, for whatever is in front.
+			*ExitCode = FrameGenSendNow() == FRAMEGEN_SENT ? 0 : 1;
+			break;
+		case CMD_FRAMEGEN_TARGET:
+		{
+			// Sets Lossless Scaling's target frame rate, whatever the setting says: "tv" or
+			// "monitor" for the rate set for that screen, or a number of frames per second.
+			// Restarts Lossless Scaling when that is needed for it to take the rate up.
+			u32 Rate = _wcsicmp(Argument, L"tv") == 0 ? Tv->LsTargetOnTv :
+				_wcsicmp(Argument, L"monitor") == 0 ? Tv->LsTargetOnMonitor : wcstoul(Argument, NULL, 10);
+			if (Rate < 10 || Rate > 1000)
+			{
+				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor or a number from 10 to 1000.", Argument);
+				*ExitCode = FRAMEGEN_TARGET_FAILED;
+				break;
+			}
+			*ExitCode = FrameGenSetTarget(Rate);
 			break;
 		}
 		case CMD_SLEEP_CHECK:
@@ -3228,6 +3325,7 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 		{ IDC_TV_XBOX_ONLY, offsetof(TV_CONFIG, OnlyInXboxTvMode) },
 		{ IDC_TV_WAKE_USER_ONLY, offsetof(TV_CONFIG, WakeOnlyForUser) },
 		{ IDC_TV_STREAM_ON_TV, offsetof(TV_CONFIG, StreamOnTv) },
+		{ IDC_LS_TARGET_FOLLOWS, offsetof(TV_CONFIG, LsTargetFollowsScreen) },
 	};
 	wchar_t Key[128];
 	wchar_t OldHost[_countof(Tv->Host)];
@@ -3246,7 +3344,9 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 	{
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
-	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort))
+	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_TV, 10, 1000, &Tv->LsTargetOnTv) ||
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor))
 	{
 		return(FALSE);
 	}
@@ -3289,6 +3389,11 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 			CheckDlgButton(Window, IDC_TV_XBOX_ONLY, Tv->OnlyInXboxTvMode ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_WAKE_USER_ONLY, Tv->WakeOnlyForUser ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_STREAM_ON_TV, Tv->StreamOnTv ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_LS_TARGET_FOLLOWS, Tv->LsTargetFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
+			SetDlgItemInt(Window, IDC_LS_TARGET_TV, Tv->LsTargetOnTv, FALSE);
+			SendDlgItemMessageW(Window, IDC_LS_TARGET_TV, EM_SETLIMITTEXT, 4, 0);
+			SetDlgItemInt(Window, IDC_LS_TARGET_MONITOR, Tv->LsTargetOnMonitor, FALSE);
+			SendDlgItemMessageW(Window, IDC_LS_TARGET_MONITOR, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host);
 			SendDlgItemMessageW(Window, IDC_TV_HOST, EM_SETLIMITTEXT, _countof(Tv->Host) - 1, 0);
 			SendDlgItemMessageW(Window, IDC_TV_PSK, EM_SETLIMITTEXT, 100, 0);
@@ -3377,6 +3482,8 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 					gConfig.Tv = Config.Tv;
 					UpdateWidgetState();
 					TvLog(L"TV settings saved.");
+					// Just turned on, or the rates changed: the screen in use gets its rate now.
+					FrameGenFollowScreen(&gConfig.Tv, DisplayTvIsOnly(&gConfig.Tv));
 					EndDialog(Window, IDOK);
 					return(TRUE);
 				}

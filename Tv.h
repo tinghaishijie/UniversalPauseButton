@@ -22,6 +22,10 @@ typedef struct _TV_CONFIG
 	DWORD WakeOnlyForUser;       // On wake, turn the TV on only once a person is there (not on Wake-on-LAN).
 	DWORD StreamOnTv;            // While streaming: Windows on the TV output, Xbox Mode, TV itself off.
 	wchar_t MonitorId[16];       // How the TV shows up as a monitor: start of its model ID ("SNY").
+	// Not about the TV, but about which screen is in use. See FrameGen.h.
+	DWORD LsTargetFollowsScreen; // Lossless Scaling's target frame rate follows the screen.
+	DWORD LsTargetOnTv;          // Frames per second while the picture is on the TV...
+	DWORD LsTargetOnMonitor;     // ...and while it is on the monitor.
 } TV_CONFIG;
 
 // Result codes of the blocking TV calls.

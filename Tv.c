@@ -400,6 +400,8 @@ void TvDefaults(TV_CONFIG* Tv)
 	Tv->WakeOnlyForUser = 1;
 	Tv->StreamOnTv = 1;
 	wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
+	Tv->LsTargetOnTv = 60;
+	Tv->LsTargetOnMonitor = 144;
 }
 
 static void LoadDword(HKEY Key, const wchar_t* Name, DWORD Minimum, DWORD Maximum, DWORD* Value)
@@ -449,6 +451,9 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 	{
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
+	LoadDword(Key, L"LsTargetFollowsScreen", 0, 1, &Tv->LsTargetFollowsScreen);
+	LoadDword(Key, L"LsTargetOnTv", 10, 1000, &Tv->LsTargetOnTv);
+	LoadDword(Key, L"LsTargetOnMonitor", 10, 1000, &Tv->LsTargetOnMonitor);
 	return(ERROR_SUCCESS);
 }
 
@@ -464,6 +469,9 @@ DWORD TvSaveConfig(HKEY Key, const TV_CONFIG* Tv)
 		{ L"TvOnlyInXboxTvMode", Tv->OnlyInXboxTvMode },
 		{ L"TvWakeOnlyForUser", Tv->WakeOnlyForUser },
 		{ L"TvStreamOnTv", Tv->StreamOnTv },
+		{ L"LsTargetFollowsScreen", Tv->LsTargetFollowsScreen },
+		{ L"LsTargetOnTv", Tv->LsTargetOnTv },
+		{ L"LsTargetOnMonitor", Tv->LsTargetOnMonitor },
 	};
 	struct { const wchar_t* Name; const wchar_t* Value; } Texts[] = {
 		{ L"TvHost", Tv->Host },

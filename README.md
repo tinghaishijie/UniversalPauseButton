@@ -12,7 +12,8 @@ A small Windows tray app for a PC that is both a desk machine and a console on t
 - **Steam's Big Picture as the home of Xbox Mode**, in place of the Xbox app.
 - **Epic games in Steam's library**: installed Epic Games Store games show up in Steam, with their covers, and go again when they are uninstalled.
 - **No stray mouse pointer** on the TV: it is hidden in Xbox Mode while nobody moves it.
-- A **Game Bar widget** to pause, to switch screens and to set the TV volume with a controller.
+- **Frame generation from the controller**: Lossless Scaling on and off for the game in front, without a keyboard.
+- A **Game Bar widget** to pause, to switch screens, to set the TV volume and to switch frame generation with a controller.
 
 CouchSwitch grew out of [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton) by Ryan Ries. Its pause feature, which suspends the foreground window's process (or a named process) with `NtSuspendProcess` and resumes it later, is still at the core.
 
@@ -58,6 +59,9 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | How long the pointer rests before it is hidden, in milliseconds. |
 | `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | `0` hides the resting pointer on the desktop as well, for Windows versions without Xbox Mode. |
 | `EpicInSteam` | DWORD | `0` | 0–1 | Show the installed Epic Games Store games in Steam's library (see below). |
+| `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling's target frame rate follows the screen in use (see below). |
+| `LsTargetOnTv` | DWORD | `60` | 10–1000 | That rate, in frames per second, while the picture is on the TV. |
+| `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | The rate while the picture is on the monitor. |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -150,6 +154,34 @@ This needs the rewritten Epic Games Launcher, the one that keeps its data in `%L
 
 To test without the launcher or Steam, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Epic.Smoke.ps1`. It works on made-up folders, and the app may keep running.
 
+## Frame generation from the controller
+
+[Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) adds generated frames and scaling to any game, but it is switched on and off with a keyboard shortcut, and on the couch there is no keyboard. When Lossless Scaling is installed, the Game Bar widget gets a fourth row for it: **Start frame generation** / **Stop frame generation**. The row is drawn "on" while Lossless Scaling is scaling.
+
+A press has CouchSwitch press Lossless Scaling's own shortcut, which it reads from Lossless Scaling's settings each time (Ctrl+Alt+S unless you changed it). What Lossless Scaling then does (which scaling, how many frames) is up to the profile it picks for the game, as with the keyboard. Lossless Scaling acts on the window that is in front. As a rule that is the game even while Game Bar is open (always in Xbox Mode), and the press takes effect at once. On the desktop Game Bar can itself be the window in front; then CouchSwitch waits, for up to a minute, until Game Bar has closed and the game is in front again, and a second press on the row takes the request back. The widget's status line says what came of it.
+
+This needs the main CouchSwitch app and Lossless Scaling to be running; it has no setting. Lossless Scaling may run as administrator. Whether it is scaling is told by its full-screen window (class `LosslessScaling`), and its settings file is `%LOCALAPPDATA%\Lossless Scaling\Settings.xml`; neither is documented, so an update of Lossless Scaling may change them. A shortcut on a key CouchSwitch does not know (letters, digits, function keys, the numeric pad, the navigation keys and the punctuation keys are known) is reported and not sent.
+
+| Argument | Action |
+| --- | --- |
+| `--framegen-toggle` | Presses Lossless Scaling's shortcut now, for whatever is in front |
+| `--framegen-check` | Logs whether Lossless Scaling is installed, running and scaling, its shortcut and its target frame rate; exit code 0 if a press would go out |
+| `--framegen-target tv` / `monitor` / `<number>` | Sets Lossless Scaling's target frame rate to the rate for that screen, or to that many frames per second, whatever the setting says; exit code 0 changed, 1 nothing to change, 2 failed |
+
+To test without Lossless Scaling, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\FrameGen.Smoke.ps1`. It works on a made-up settings folder, presses no key and restarts nothing, and the app may keep running.
+
+### The target frame rate follows the screen
+
+In its adaptive mode Lossless Scaling generates frames up to a target frame rate, which is part of each of its profiles. A target of 144 suits a 144 Hz monitor and is wasted work on a 60 Hz TV. Turn on **Lossless Scaling: the target frame rate follows the screen** under **TV and display...** (`LsTargetFollowsScreen`, off by default) and enter the two rates (60 on the TV and 144 on the monitor unless you change them). From then on, whenever CouchSwitch moves the picture (the widget's switch row, the tray menu, `--switch-display`, the start of a stream) every profile of Lossless Scaling gets the rate of the screen the picture is now on. Saving the dialog applies the rate for the screen in use at once.
+
+Lossless Scaling has no way to take a new rate while it runs: it reads its settings file when it starts. So when the rate has to change, CouchSwitch ends Lossless Scaling, writes the rate into the file and starts it again, minimized to the tray. That takes a moment, during which it cannot scale, and a game that is being scaled at that moment is no longer scaled: switch it on again. When every profile has the rate already, nothing is touched, and when Lossless Scaling is not running only the file is changed.
+
+- Lossless Scaling is ended by force, because on a normal exit it writes its own settings back over the file. The file as it was before the last change is kept next to it (`Settings.xml.couchswitch.bak`).
+- When Lossless Scaling runs as administrator, ending it needs administrator rights, so CouchSwitch runs a copy of itself with them for this. With Windows set to ask before a program gets those rights, **it asks on every switch that changes the rate**; in that case either run Lossless Scaling without its *Start as administrator* option or leave this setting off.
+- In Xbox Mode the shell can bring the window of a freshly started Lossless Scaling back on screen, maximized, after Lossless Scaling has hidden it (it does at sign-in). CouchSwitch therefore watches the window for a few seconds after the restart and hides it again if it comes back; the log says how often the window was on screen. Measured on Windows 11 build 26300, the window was on screen once, for under a tenth of a second, as Lossless Scaling started, and did not come back.
+- The rate is not checked when the PC starts or wakes, or when the screens are changed by other means than CouchSwitch.
+- Every profile gets the rate, also one you gave a rate of its own. A profile in a fixed-multiplier mode does not use the rate.
+
 ## Entering Xbox Mode without the restart prompt
 
 With *Enter Xbox mode on startup* switched on in Windows Settings, Windows asks every time Xbox Mode is entered from the desktop whether to restart first to improve performance, and waits for an answer. That stops the switch to the TV halfway. Turn on **Enter Xbox Mode right away** in Settings (`XboxModeSkipRestartPrompt`, off by default) and Windows goes straight into Xbox Mode, as if you had chosen not to restart. Booting straight into Xbox Mode is not affected.
@@ -194,7 +226,8 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 - **把 Steam 大屏幕模式设为 Xbox 模式的主页**：代替 Xbox 应用。
 - **Epic 游戏进 Steam 库**：已安装的 Epic 游戏带着封面出现在 Steam 里，卸载后自动消失。
 - **电视上不留鼠标指针**：在 Xbox 模式下，没人动鼠标时自动隐藏指针。
-- **Game Bar 小组件**：用手柄暂停游戏、切换屏幕、调电视音量。
+- **用手柄开关补帧**：不用键盘，就能给前台的游戏打开或关闭 Lossless Scaling。
+- **Game Bar 小组件**：用手柄暂停游戏、切换屏幕、调电视音量、开关补帧。
 
 CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton)。它的暂停功能仍是核心：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。
 
@@ -239,6 +272,9 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | 指针静止多久后隐藏，单位毫秒。 |
 | `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | 设为 `0` 时在桌面上也隐藏静止的指针，供没有 Xbox 模式的 Windows 版本使用。 |
 | `EpicInSteam` | DWORD | `0` | 0–1 | 把已安装的 Epic 游戏显示在 Steam 库里（见下文）。 |
+| `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling 的目标帧率跟随当前使用的屏幕（见下文）。 |
+| `LsTargetOnTv` | DWORD | `60` | 10–1000 | 画面在电视上时的目标帧率（帧/秒）。 |
+| `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | 画面在显示器上时的目标帧率。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
@@ -326,6 +362,34 @@ CouchSwitch 运行期间这些条目会自动保持最新：Epic 启动器装好
 | `--epic-watch` | 持续保持条目最新，直到进程被结束；程序在后台做的就是这件事 |
 
 不需要启动器和 Steam 也能测试：运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Epic.Smoke.ps1`。它只在临时生成的文件夹里操作，程序可以保持运行。
+
+## 用手柄开关补帧
+
+[Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) 可以给任何游戏补帧和放大，但它要用键盘快捷键来开关，而坐在沙发上手边没有键盘。装了 Lossless Scaling 之后，Game Bar 小组件会多出第四行：**开启补帧** / **关闭补帧**。Lossless Scaling 正在工作时，这一行会显示成“已开启”的样子。
+
+按下这一行，CouchSwitch 会替你按 Lossless Scaling 自己的快捷键；快捷键每次都从 Lossless Scaling 的设置里读取（没改过的话是 Ctrl+Alt+S）。之后具体怎么放大、补多少帧，由 Lossless Scaling 为这个游戏选中的配置决定，和用键盘按是一样的。Lossless Scaling 作用于当时在最前面的窗口。通常即使 Game Bar 开着，最前面的仍是游戏（Xbox 模式下总是如此），所以按下立即生效。在桌面上 Game Bar 有时自己会成为最前面的窗口，这时 CouchSwitch 会等 Game Bar 关闭、游戏回到前台后再按（最多等一分钟），等待期间再按一次这一行就是取消。结果会显示在小组件的状态行里。
+
+这需要 CouchSwitch 主程序和 Lossless Scaling 都在运行，没有对应的设置项。Lossless Scaling 以管理员身份运行也可以。是否正在补帧是看它的全屏窗口（窗口类名 `LosslessScaling`）来判断的，它的设置文件是 `%LOCALAPPDATA%\Lossless Scaling\Settings.xml`；这两点都没有公开文档，Lossless Scaling 更新后可能会变。快捷键如果用了 CouchSwitch 不认识的按键（认识字母、数字、功能键、小键盘、导航键和标点键），会提示出来而不会发送。
+
+| 参数 | 作用 |
+| --- | --- |
+| `--framegen-toggle` | 立刻按一次 Lossless Scaling 的快捷键，作用于当前在前台的窗口 |
+| `--framegen-check` | 在日志里记录 Lossless Scaling 是否已安装、在运行、正在补帧，以及它的快捷键和目标帧率；按下去会发送时退出码为 0 |
+| `--framegen-target tv` / `monitor` / `<数字>` | 不管设置如何，把 Lossless Scaling 的目标帧率设成对应屏幕的那一档，或指定的帧数；退出码 0 表示已修改，1 表示无需修改，2 表示失败 |
+
+没有 Lossless Scaling 也能测试：运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\FrameGen.Smoke.ps1`。它只用一个临时生成的设置文件夹，不会按任何键，也不会重启任何程序，CouchSwitch 可以保持运行。
+
+### 目标帧率跟随屏幕
+
+Lossless Scaling 在自适应模式下会把帧数补到一个目标帧率，这个值存在它的每个配置档里。目标 144 适合 144 Hz 的显示器，放到 60 Hz 的电视上就是白费算力。在 **TV and display...** 里打开 **Lossless Scaling: the target frame rate follows the screen**（`LsTargetFollowsScreen`，默认关闭），并填好两档帧率（不改的话电视是 60、显示器是 144）。之后只要是 CouchSwitch 切换了画面（小组件的切屏行、托盘菜单、`--switch-display`、串流开始），Lossless Scaling 的每个配置档都会被设成画面所在屏幕的那一档。保存这个对话框时，会立刻按当前屏幕应用一次。
+
+Lossless Scaling 运行中无法接收新的帧率，它只在启动时读设置文件。所以需要改帧率时，CouchSwitch 会结束 Lossless Scaling，把帧率写进文件，再把它启动起来并最小化到托盘。这需要一小会儿，期间不能补帧；如果当时有游戏正在补帧，补帧会停掉，需要再开一次。所有配置档已经是目标帧率时什么都不会动；Lossless Scaling 没在运行时只改文件。
+
+- Lossless Scaling 是被强制结束的，因为它正常退出时会把自己的设置写回文件，覆盖掉修改。上一次修改前的文件会保留在旁边（`Settings.xml.couchswitch.bak`）。
+- Lossless Scaling 以管理员身份运行时，结束它需要管理员权限，所以 CouchSwitch 会用管理员权限运行自己的一个副本来做这件事。如果 Windows 设置为程序提权前要询问，**每次改帧率的切换都会弹出询问**；这种情况下要么关掉 Lossless Scaling 的“以管理员身份启动”，要么不要打开这个选项。
+- 在 Xbox 模式下，Lossless Scaling 刚启动时已经隐藏的窗口可能被系统重新弹到前台并最大化（开机登录时就会这样）。所以 CouchSwitch 会在重启后的几秒内盯着这个窗口，弹回来就藏回去；日志里会写明窗口出现过几次。在 Windows 11 build 26300 上实测，窗口只在 Lossless Scaling 启动的瞬间出现一次，不到 0.1 秒，之后没有再弹出。
+- 开机、唤醒时不会检查帧率；不是通过 CouchSwitch 切换的屏幕变化也不会触发。
+- 每个配置档都会被设成这一档，包括你单独设过帧率的配置档。固定倍数模式的配置档不使用这个值。
 
 ## 进入 Xbox 模式时不弹重启提示
 
