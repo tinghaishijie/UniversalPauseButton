@@ -13,6 +13,7 @@
 #include "Tv.h"
 #include "Display.h"
 #include "Cursor.h"
+#include "FrameGen.h"
 
 // Name of the named event that the Xbox Game Bar widget sets to toggle the pause
 // state. It lives in the Global namespace so the widget's UWP AppContainer and this
@@ -28,6 +29,10 @@
 #define VOLUME_DOWN_SIGNAL_EVENT_NAME L"Global\\CouchSwitchVolumeDown"
 #define VOLUME_UP_SIGNAL_EVENT_NAME L"Global\\CouchSwitchVolumeUp"
 #define MUTE_SIGNAL_EVENT_NAME L"Global\\CouchSwitchMute"
+
+// One more, for the widget's frame generation row: press Lossless Scaling's shortcut for
+// the game in front. Must match FrameGenEventName in MainWidget.xaml.cs. See FrameGen.h.
+#define FRAMEGEN_SIGNAL_EVENT_NAME L"Global\\CouchSwitchFrameGen"
 
 // The app publishes its current pause state (and paused process name) to a small file
 // inside the Game Bar widget's own AppData LocalState folder, which the sandboxed UWP

@@ -1,7 +1,8 @@
 # Draws the CouchSwitch icon and writes every image the project uses:
 #   CouchSwitch.ico                      app and tray icon (16 to 256 px)
 #   CouchSwitch.png                      logo shown in the README
-#   GameBarWidget\Assets\*.png           widget tiles, splash screen and Game Bar glyph
+#   GameBarWidget\Assets\*.png           widget tiles and splash screen
+#   GameBarWidget\GameBar\Icons\*.png    the widget's icon in Game Bar, white and black
 # The mark is a couch with a pair of swap arrows above it, white on a violet-to-teal
 # tile. Everything is drawn from the shapes below, so the images can be regenerated at
 # any time:  powershell -NoProfile -ExecutionPolicy Bypass -File tools\MakeIcons.ps1
@@ -64,7 +65,9 @@ function Draw-Mark([Drawing.Graphics]$G, [Drawing.Color]$Ink, [bool]$Arrows) {
 
 # Renders one image. Tile: 'rounded' (app icon), 'full' (edge to edge) or 'none'
 # (mark only, on transparent). MarkScale is the mark's size relative to the shorter side.
-function New-Image([int]$Width, [int]$Height, [string]$Tile, [bool]$Arrows, [double]$MarkScale) {
+# Ink is the mark's colour.
+function New-Image([int]$Width, [int]$Height, [string]$Tile, [bool]$Arrows, [double]$MarkScale,
+                   [Drawing.Color]$Ink = [Drawing.Color]::White) {
     $ss = 4   # draw large, then shrink: smoother edges at small sizes
     $w = $Width * $ss
     $h = $Height * $ss
@@ -94,7 +97,7 @@ function New-Image([int]$Width, [int]$Height, [string]$Tile, [bool]$Arrows, [dou
     $scale = $side * $MarkScale / 256.0
     $lg.TranslateTransform(($w - 256 * $scale) / 2, ($h - 256 * $scale) / 2)
     $lg.ScaleTransform($scale, $scale)
-    Draw-Mark $lg ([Drawing.Color]::White) $Arrows
+    Draw-Mark $lg $Ink $Arrows
     $lg.Dispose()
     $g.DrawImage($layer, 0, 0, $w, $h)
     $layer.Dispose()
@@ -177,9 +180,22 @@ Save-Icon (Join-Path $Root 'CouchSwitch.ico')
 Save-Png (New-Image 512 512 'rounded' $true 0.86) (Join-Path $Root 'CouchSwitch.png')
 
 $assets = Join-Path $Root 'GameBarWidget\Assets'
-# Game Bar lists its widgets with plain white glyphs, so the small logo is the mark alone.
+# The small logo is the mark alone. Game Bar falls back to it when the icons below are missing.
 Save-Png (New-Image 44 44 'none' $false 1.0) (Join-Path $assets 'Square44x44Logo.png')
 Save-Png (New-Image 50 50 'rounded' $true 0.86) (Join-Path $assets 'StoreLogo.png')
 Save-Png (New-Image 150 150 'rounded' $true 0.86) (Join-Path $assets 'Square150x150Logo.png')
 Save-Png (New-Image 310 150 'full' $true 0.8) (Join-Path $assets 'Wide310x150Logo.png')
 Save-Png (New-Image 620 300 'full' $true 0.8) (Join-Path $assets 'SplashScreen.png')
+
+# The widget's icon in Game Bar's bar, widget list and title bar. Game Bar reads these from
+# the "Icons" folder of the widget's public folder (PublicFolder in Package.appxmanifest):
+# icon.targetsize-N.png on dark surfaces and icon.light.targetsize-N.png on light ones. The
+# bar draws the widget that is open on a light tile, so without the second set the white
+# mark stays white there while every other icon turns black. The mark fills the image but
+# for a border of about a pixel, as Game Bar's guidance asks.
+$icons = Join-Path $Root 'GameBarWidget\GameBar\Icons'
+New-Item -ItemType Directory -Force -Path $icons | Out-Null
+foreach ($s in 16, 20, 24, 32, 44, 256) {
+    Save-Png (New-Image $s $s 'none' $false 1.2) (Join-Path $icons "icon.targetsize-$s.png")
+    Save-Png (New-Image $s $s 'none' $false 1.2 ([Drawing.Color]::Black)) (Join-Path $icons "icon.light.targetsize-$s.png")
+}

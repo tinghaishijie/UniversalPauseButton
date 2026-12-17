@@ -91,6 +91,18 @@
     <Content Include="Assets\Square44x44Logo.png" />
     <Content Include="Assets\StoreLogo.png" />
     <Content Include="Assets\Wide310x150Logo.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-16.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-16.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-20.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-20.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-24.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-24.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-32.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-32.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-44.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-44.png" />
+    <Content Include="GameBar\Icons\icon.targetsize-256.png" />
+    <Content Include="GameBar\Icons\icon.light.targetsize-256.png" />
   </ItemGroup>
   <ItemGroup>
     <ApplicationDefinition Include="App.xaml">

@@ -14,11 +14,12 @@ using Windows.UI.Xaml.Navigation;
 namespace CouchSwitch.Widget
 {
     /// <summary>
-    /// The widget page: a Pause/Resume row, a Switch display row and a TV volume row.
+    /// The widget page: a Pause/Resume row, a Switch display row, a TV volume row and,
+    /// when Lossless Scaling is installed, a frame generation row.
     ///
     /// Widget -> app: each button signals a named event that CouchSwitch.exe creates
     /// (Global\CouchSwitchPause, Global\CouchSwitchDisplay, Global\CouchSwitchVolumeDown,
-    /// Global\CouchSwitchVolumeUp, Global\CouchSwitchMute); the
+    /// Global\CouchSwitchVolumeUp, Global\CouchSwitchMute, Global\CouchSwitchFrameGen); the
     /// desktop app does the actual work, exactly as if the hotkey or tray menu were used.
     ///
     /// App -> widget: the desktop app writes a tiny file (state.dat) into this widget's
@@ -43,6 +44,7 @@ namespace CouchSwitch.Widget
         private const string VolumeDownEventName = "Global\\CouchSwitchVolumeDown";
         private const string VolumeUpEventName = "Global\\CouchSwitchVolumeUp";
         private const string MuteEventName = "Global\\CouchSwitchMute";
+        private const string FrameGenEventName = "Global\\CouchSwitchFrameGen";
         private const string StateFileName = "state.dat";
         private const string LaunchUri = "couchswitch:launch";
 
@@ -76,6 +78,20 @@ namespace CouchSwitch.Widget
         private const int TvErrConfig = -2;
         private const int TvErrOff = -3;
         private const int TvErrAuth = 403;
+
+        // The frame generation row: what Lossless Scaling allows right now, and how a press
+        // ended (FrameGen.h).
+        private const int FrameGenNone = 0;
+        private const int FrameGenStopped = 1;
+        private const int FrameGenOff = 2;
+        private const int FrameGenOn = 3;
+        private const int FrameGenWaiting = 4;
+        private const int FrameGenSent = 0;
+        private const int FrameGenErrStopped = 1;
+        private const int FrameGenErrHotkey = 2;
+        private const int FrameGenErrTimeout = 3;
+        private const int FrameGenCancelled = 5;
+        private const int FrameGenNoChange = 6;
 
         private const uint EVENT_MODIFY_STATE = 0x0002;
 
@@ -120,6 +136,8 @@ namespace CouchSwitch.Widget
         private long _lastStepMs = -100000;      // when a volume button last sent a step
         private int _stepsThisHold;              // steps sent by the hold in progress
         private bool _selfFocusing;              // true while this page moves focus itself
+        private int _frameGenState = FrameGenNone;   // what the fourth row can do right now
+        private long _frameGenSeen = -1;         // number of the last frame generation result shown; -1: none read yet
 
         public MainWidget()
         {
@@ -155,6 +173,7 @@ namespace CouchSwitch.Widget
 
             // Down from the second row lands in the middle of the volume row.
             SwitchButton.XYFocusDown = MuteButton;
+            FrameGenButton.XYFocusUp = MuteButton;
             MuteText.Text = T("Mute TV", "电视静音");
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeDownButton, T("TV volume down", "电视音量减"));
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeUpButton, T("TV volume up", "电视音量加"));
@@ -235,25 +254,54 @@ namespace CouchSwitch.Widget
             BackgroundLayer.Background = theme == ElementTheme.Light ? LightBackground : DarkBackground;
             BackgroundLayer.Opacity = opacity;
             ApplyPausedLook();
+            ApplyOnLook(FrameGenButton, FrameGenOnPlate, FrameGenContent, _frameGenState == FrameGenOn);
         }
 
         // While something is paused the first row is drawn inverted (light with dark text
         // in the dark theme), the way Game Bar draws a control that is "on".
         private void ApplyPausedLook()
         {
-            if (_paused)
+            ApplyOnLook(PauseButton, PauseOnPlate, PauseContent, _paused);
+        }
+
+        /// <summary>
+        /// Draws a row "on" (light with dark text in the dark theme) or the usual way.
+        ///
+        /// The light fill is a plate inside the row, and the dark text is given to the
+        /// icon and the label themselves. Neither is left to the row: the stock template
+        /// swaps the row's own fill for its hover and pressed fills, keeps doing so after
+        /// Game Bar has closed with the pointer on the row, and once the row has been
+        /// under the pointer its Foreground no longer reaches the label (seen on Windows
+        /// 11 build 26300: white text on the light fill).
+        /// </summary>
+        private void ApplyOnLook(Button row, Border plate, Panel content, bool on)
+        {
+            Brush text = null;
+            if (on)
             {
                 string theme = this.RequestedTheme == ElementTheme.Light ? "Light" : "Dark";
                 var colours = (ResourceDictionary)this.Resources.ThemeDictionaries[theme];
-                PauseButton.Background = (Brush)colours["RowOnFill"];
-                PauseButton.BorderBrush = (Brush)colours["RowOnStroke"];
-                PauseButton.Foreground = (Brush)colours["RowOnText"];
+                row.BorderBrush = (Brush)colours["RowOnStroke"];
+                text = (Brush)colours["RowOnText"];
             }
             else
             {
-                PauseButton.ClearValue(Control.BackgroundProperty);
-                PauseButton.ClearValue(Control.BorderBrushProperty);
-                PauseButton.ClearValue(Control.ForegroundProperty);
+                row.ClearValue(Control.BorderBrushProperty);
+            }
+            plate.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+
+            foreach (UIElement child in content.Children)
+            {
+                var label = child as TextBlock;
+                var icon = child as IconElement;
+                if (label != null)
+                {
+                    if (text != null) { label.Foreground = text; } else { label.ClearValue(TextBlock.ForegroundProperty); }
+                }
+                else if (icon != null)
+                {
+                    if (text != null) { icon.Foreground = text; } else { icon.ClearValue(IconElement.ForegroundProperty); }
+                }
             }
         }
 
@@ -416,6 +464,9 @@ namespace CouchSwitch.Widget
                 // volume row writes neither, and the row is then disabled.
                 bool tvReady = false;
                 string volumeReport = string.Empty;
+                // Line 7: the frame generation row, "state number result". An app that
+                // predates the row does not write it, and the row is then not shown.
+                string frameGenReport = string.Empty;
 
                 try
                 {
@@ -450,6 +501,10 @@ namespace CouchSwitch.Widget
                     if (lines.Length > 5)
                     {
                         volumeReport = lines[5].Trim();
+                    }
+                    if (lines.Length > 6)
+                    {
+                        frameGenReport = lines[6].Trim();
                     }
                 }
                 catch (System.IO.FileNotFoundException)
@@ -496,6 +551,7 @@ namespace CouchSwitch.Widget
                 }
                 UpdateSwitchButton(exists, screen, switching);
                 UpdateVolumeRow(exists && tvReady, volumeReport);
+                UpdateFrameGenRow(exists ? frameGenReport : string.Empty);
 
                 if (_transientStatus != null && DateTime.UtcNow < _transientUntil)
                 {
@@ -504,6 +560,11 @@ namespace CouchSwitch.Widget
                 else
                 {
                     _transientStatus = null;
+                    if (_frameGenState == FrameGenWaiting)
+                    {
+                        status = T("Close Game Bar to apply. Press again to cancel.",
+                                   "关闭 Game Bar 后生效，再按一次取消。");
+                    }
                 }
                 StatusText.Text = status;
             }
@@ -602,6 +663,68 @@ namespace CouchSwitch.Widget
                 message = T("TV volume changed.", "已调整电视音量。");
             }
             ShowStatus(message, 3);
+        }
+
+        /// <summary>
+        /// The fourth row is there when Lossless Scaling is installed. It offers to start
+        /// or stop scaling (which is where the generated frames come from), is drawn "on"
+        /// while Lossless Scaling scales, and says how the last press ended.
+        /// </summary>
+        private void UpdateFrameGenRow(string report)
+        {
+            string[] parts = report.Split(' ');
+            int state, result;
+            long number;
+            if (parts.Length < 3 || !int.TryParse(parts[0], out state) ||
+                !long.TryParse(parts[1], out number) || !int.TryParse(parts[2], out result))
+            {
+                state = FrameGenNone;
+                number = -1;
+                result = 0;
+            }
+
+            if (state != _frameGenState)
+            {
+                _frameGenState = state;
+                ApplyOnLook(FrameGenButton, FrameGenOnPlate, FrameGenContent, state == FrameGenOn);
+            }
+            FrameGenButton.Visibility = state == FrameGenNone ? Visibility.Collapsed : Visibility.Visible;
+            FrameGenText.Text =
+                state == FrameGenOn ? T("Stop frame generation", "关闭补帧")
+                : state == FrameGenWaiting ? T("Waiting for Game Bar…", "等待 Game Bar 关闭…")
+                : T("Start frame generation", "开启补帧");
+
+            if (number < 0)
+            {
+                return;
+            }
+            bool first = _frameGenSeen < 0;
+            bool isNew = number != _frameGenSeen;
+            _frameGenSeen = number;
+            // The result found when the widget opens is old news.
+            if (first || !isNew || number == 0)
+            {
+                return;
+            }
+
+            if (result == FrameGenSent)
+            {
+                ShowStatus(state == FrameGenOn ? T("Frame generation is on.", "补帧已开启。")
+                    : state == FrameGenOff ? T("Frame generation is off.", "补帧已关闭。")
+                    : T("Sent to Lossless Scaling.", "已发给 Lossless Scaling。"), 3);
+            }
+            else if (result == FrameGenCancelled)
+            {
+                ShowStatus(T("Cancelled.", "已取消。"), 3);
+            }
+            else
+            {
+                ShowError(result == FrameGenErrStopped ? T("Lossless Scaling is not running.", "Lossless Scaling 没有运行。")
+                    : result == FrameGenErrHotkey ? T("Can't read Lossless Scaling's shortcut.", "读不到 Lossless Scaling 的快捷键。")
+                    : result == FrameGenErrTimeout ? T("Game Bar stayed open; nothing was sent.", "Game Bar 一直开着，没有发送。")
+                    : result == FrameGenNoChange ? T("Sent, but Lossless Scaling did not react.", "已发送，但 Lossless Scaling 没有反应。")
+                    : T("The shortcut could not be sent.", "快捷键没有发出去。"));
+            }
         }
 
         private void ShowError(string message)
@@ -720,6 +843,36 @@ namespace CouchSwitch.Widget
         private void MuteButton_Click(object sender, RoutedEventArgs e)
         {
             SendVolume(MuteEventName);
+        }
+
+        /// <summary>
+        /// Asks the desktop app to press Lossless Scaling's shortcut for the game. On the
+        /// desktop the app waits until Game Bar has closed, since Lossless Scaling acts on
+        /// the window in front; a second press while it waits takes the request back.
+        /// </summary>
+        private void FrameGenButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_frameGenState == FrameGenStopped)
+            {
+                ShowError(T("Lossless Scaling is not running.", "Lossless Scaling 没有运行。"));
+                return;
+            }
+            int error;
+            if (!Signal(FrameGenEventName, out error))
+            {
+                ShowError(T("Can't reach CouchSwitch. Is it up to date and running?",
+                            "联系不上 CouchSwitch，请确认它是新版并在运行。"));
+                return;
+            }
+            if (error != 0)
+            {
+                ShowError(T("Could not send the request (error ", "发送失败（错误 ") + error + T(").", "）。"));
+                return;
+            }
+
+            // Look for the outcome more often for the next few seconds.
+            _fastTicksLeft = FastPollTicks;
+            _timer.Interval = TimeSpan.FromMilliseconds(FastPollMs);
         }
 
         private void SendVolume(string eventName)
