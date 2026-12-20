@@ -1541,6 +1541,9 @@ typedef struct _EPIC_RUN
 	ULONGLONG SeenAt;     // When a program of the game was last seen.
 	BOOL Seen;
 	BOOL Fronted;         // The game's window has had its help to the front.
+	HANDLE LiveProcess;   // One verified member of the game folder keeps Steam waiting.
+	DWORD LiveId;
+	ULONGLONG ScannedAt;
 } EPIC_RUN;
 
 static void RunBegin(EPIC_RUN* Run, const EPIC_GAME* Game)
@@ -1552,7 +1555,7 @@ static void RunBegin(EPIC_RUN* Run, const EPIC_GAME* Game)
 }
 
 // The programs running from the game's folder.
-static int GameProcesses(const EPIC_RUN* Run, DWORD* Ids, int Maximum)
+static int GameProcesses(EPIC_RUN* Run, DWORD* Ids, int Maximum)
 {
 	size_t FolderLength = wcslen(Run->InstallDir);
 	DWORD Self = GetCurrentProcessId();
@@ -1574,6 +1577,12 @@ static int GameProcesses(const EPIC_RUN* Run, DWORD* Ids, int Maximum)
 				Path[FolderLength] == L'\\' && _wcsnicmp(Path, Run->InstallDir, FolderLength) == 0 && Count < Maximum)
 			{
 				Ids[Count++] = Entry.th32ProcessID;
+				if (Run->LiveProcess == NULL)
+				{
+					// If wait access is denied, the query-only scan still works.
+					Run->LiveProcess = OpenProcess(SYNCHRONIZE, FALSE, Entry.th32ProcessID);
+					Run->LiveId = Entry.th32ProcessID;
+				}
 			}
 			CloseHandle(Process);
 		} while (Process32NextW(Snapshot, &Entry));
@@ -1661,6 +1670,21 @@ static RUN_STATE RunPoll(EPIC_RUN* Run)
 {
 	DWORD Ids[32];
 	ULONGLONG Now = GetTickCount64();
+	// While looking for a window, periodically check for a different process
+	// taking over the UI. Once in front, only rescan on exit or a failed wait.
+	if (Run->LiveProcess != NULL)
+	{
+		if (WaitForSingleObject(Run->LiveProcess, 0) == WAIT_TIMEOUT &&
+			(Run->Fronted || Now - Run->ScannedAt < 3 * RUN_POLL_MS))
+		{
+			Run->SeenAt = Now;
+			if (!Run->Fronted) BringGameToFront(Run, &Run->LiveId, 1);
+			return(RUN_PLAYING);
+		}
+		CloseHandle(Run->LiveProcess);
+		Run->LiveProcess = NULL;
+	}
+	Run->ScannedAt = Now;
 	int Count = GameProcesses(Run, Ids, _countof(Ids));
 
 	if (Count > 0)

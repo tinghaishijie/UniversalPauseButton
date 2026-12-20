@@ -41,7 +41,6 @@
 #include "Tv.h"
 #include "Display.h"
 
-#pragma comment(lib, "winmm.lib")   // timeBeginPeriod, for the window watch below.
 #pragma comment(lib, "dwmapi.lib")
 
 #define LS_PROCESS_NAME    L"LosslessScaling.exe"
@@ -63,7 +62,7 @@
 #define LS_WATCH_MS            6000   // How long after that Xbox Mode may still put the window on screen.
 #define LS_UNSEEN_HIDE_MS       300
 #define LS_MAX_HIDES              5
-#define LS_MAX_REFUSALS         200   // Tries to hide the window that Windows turned down, a millisecond apart.
+#define LS_MAX_REFUSALS          12   // Bound retries when Windows refuses to hide the window.
 #define ELEVATED_WAIT_MS      60000
 
 // A key no keyboard has. Pressed while Alt or Win is still held, it keeps their release
@@ -150,6 +149,44 @@ static DWORD FindProcess(const wchar_t* Name)
 	return(Found);
 }
 
+// The widget and shortcut worker can ask concurrently. Only cache a verified
+// process we can wait on. An exit invalidates the handle, even with PID reuse.
+static DWORD RunningLsId(void)
+{
+	static SRWLOCK Lock = SRWLOCK_INIT;
+	static HANDLE Process = NULL;
+	static DWORD Id = 0;
+	AcquireSRWLockExclusive(&Lock);
+	if (Process != NULL && WaitForSingleObject(Process, 0) != WAIT_TIMEOUT)
+	{
+		CloseHandle(Process);
+		Process = NULL;
+	}
+	if (Process == NULL)
+	{
+		Id = FindProcess(LS_PROCESS_NAME);
+		if (Id != 0)
+		{
+			Process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Id);
+			if (Process != NULL)
+			{
+				wchar_t Path[MAX_PATH * 2];
+				DWORD Length = _countof(Path);
+				if (!QueryFullProcessImageNameW(Process, 0, Path, &Length) ||
+					_wcsicmp(wcsrchr(Path, L'\\') ? wcsrchr(Path, L'\\') + 1 : Path, LS_PROCESS_NAME) != 0)
+				{
+					CloseHandle(Process);
+					Process = NULL;
+					Id = 0;
+				}
+			}
+		}
+	}
+	DWORD Result = Id;
+	ReleaseSRWLockExclusive(&Lock);
+	return(Result);
+}
+
 // TRUE while Lossless Scaling has its scaling window up.
 static BOOL Scaling(DWORD LosslessScalingId)
 {
@@ -186,7 +223,7 @@ static int StateNow(void)
 		int State = atoi(Text);
 		return(State >= FRAMEGEN_STOPPED && State <= FRAMEGEN_ON ? State : FRAMEGEN_OFF);
 	}
-	DWORD ProcessId = FindProcess(LS_PROCESS_NAME);
+	DWORD ProcessId = RunningLsId();
 	if (ProcessId == 0)
 	{
 		return(FRAMEGEN_STOPPED);
@@ -748,6 +785,46 @@ static BOOL TaskbarShown(void)
 	return(Cloaked == 0);
 }
 
+// Only the one-shot restart helper runs this watch. Out-of-context callbacks
+// run on this thread when it pumps messages, including when LS elevates itself.
+static BOOL gLsWindowChanged;
+static void CALLBACK LsWindowEvent(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
+	LONG Object, LONG Child, DWORD Thread, DWORD Time)
+{
+	UNREFERENCED_PARAMETER(Hook);
+	UNREFERENCED_PARAMETER(Event);
+	UNREFERENCED_PARAMETER(Thread);
+	UNREFERENCED_PARAMETER(Time);
+	if (Object == OBJID_WINDOW && Child == CHILDID_SELF && Window != NULL)
+	{
+		wchar_t Class[128];
+		if (GetClassNameW(Window, Class, _countof(Class)) &&
+			wcsncmp(Class, LS_WINDOW_CLASS, wcslen(LS_WINDOW_CLASS)) == 0)
+		{
+			gLsWindowChanged = TRUE;
+		}
+	}
+}
+
+static void WaitForLsWindow(DWORD Timeout)
+{
+	ULONGLONG Until = GetTickCount64() + Timeout;
+	gLsWindowChanged = FALSE;
+	for (;;)
+	{
+		ULONGLONG Now = GetTickCount64();
+		if (Now >= Until || MsgWaitForMultipleObjectsEx(0, NULL, (DWORD)(Until - Now),
+			QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_OBJECT_0) return;
+		MSG Message;
+		while (PeekMessageW(&Message, NULL, 0, 0, PM_REMOVE))
+		{
+			TranslateMessage(&Message);
+			DispatchMessageW(&Message);
+		}
+		if (gLsWindowChanged) return;
+	}
+}
+
 // Lossless Scaling's "start minimized" shows its window and hides it straight away. In
 // Xbox Mode the shell answers a new window by showing it again a moment later, in front
 // and maximized, and Lossless Scaling, which believes the window hidden, can no longer
@@ -765,14 +842,15 @@ static void KeepInTray(wchar_t* Report, size_t ReportCount)
 	HWND Window = NULL;
 	int Shows = 0, Hides = 0, Refused = 0;
 	const wchar_t* End = L"";
-	timeBeginPeriod(1);
+	HWINEVENTHOOK Hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, NULL,
+		LsWindowEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 	ULONGLONG Deadline = GetTickCount64() + LS_WINDOW_WAIT_MS;
 	while (Window == NULL && GetTickCount64() < Deadline)
 	{
 		EnumWindows(FindLsWindowProc, (LPARAM)&Window);
 		if (Window == NULL)
 		{
-			Sleep(5);
+			WaitForLsWindow(Hook ? 100 : 16);
 		}
 	}
 	if (Window == NULL)
@@ -837,10 +915,11 @@ static void KeepInTray(wchar_t* Report, size_t ReportCount)
 					}
 				}
 			}
-			Sleep(1);
+			// Catch missed events and a window that is maximized after its first show.
+			WaitForLsWindow(WasVisible || !Hook ? 16 : 100);
 		}
 	}
-	timeEndPeriod(1);
+	if (Hook) UnhookWinEvent(Hook);
 	wchar_t Tries[80] = L"";
 	if (Refused > 0)
 	{

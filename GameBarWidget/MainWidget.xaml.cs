@@ -25,8 +25,8 @@ namespace CouchSwitch.Widget
     /// App -> widget: the desktop app writes a tiny file (state.dat) into this widget's
     /// own ApplicationData LocalState folder. A non-elevated desktop process can't create
     /// a Global\ shared-memory section (needs SeCreateGlobalPrivilege) but it can write to
-    /// this per-user folder, and the sandboxed widget reads it with no capability. It is
-    /// polled so the rows always show the current state.
+    /// this per-user folder, and the sandboxed widget reads it with no capability.
+    /// While loaded, check its timestamp before reading and updating the rows.
     ///
     /// This is how you pause or switch screens with a controller in the Xbox full-screen
     /// experience: a background app can't receive controller input while that shell is
@@ -64,6 +64,7 @@ namespace CouchSwitch.Widget
         // How often the state file is read: normally, and for a moment after a volume
         // press, so that the TV's new volume shows up without a visible delay.
         private const int PollMs = 400;
+        private const int FallbackTicks = 5;
         private const int FastPollMs = 100;
         private const int FastPollTicks = 30;
 
@@ -119,6 +120,8 @@ namespace CouchSwitch.Widget
         private static extern bool CloseHandle(IntPtr hObject);
 
         private readonly DispatcherTimer _timer = new DispatcherTimer();
+        private DateTime? _lastStateWrite;
+        private int _ticksUntilRead;
         private readonly string _stateFilePath;
         private readonly bool _chinese;
         private XboxGameBarWidget _widget;
@@ -181,7 +184,7 @@ namespace CouchSwitch.Widget
             _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
             _timer.Tick += (s, e) =>
             {
-                RefreshState();
+                RefreshState(false);
                 if (_fastTicksLeft > 0 && --_fastTicksLeft == 0)
                 {
                     _timer.Interval = TimeSpan.FromMilliseconds(PollMs);
@@ -440,10 +443,16 @@ namespace CouchSwitch.Widget
 
         // ---- state -------------------------------------------------------------
 
-        /// <summary>
-        /// Reads the state file the desktop app writes and updates both rows and the status.
-        /// </summary>
-        private void RefreshState()
+        // A timestamp check keeps the same response time without reopening and
+        // parsing the file on every tick. Re-read occasionally even if the timestamp
+        // did not change, and always refresh when a temporary message expires.
+        private bool ShouldReadState(DateTime? written)
+        {
+            return !written.HasValue || written != _lastStateWrite || --_ticksUntilRead <= 0 ||
+                   (_transientStatus != null && DateTime.UtcNow >= _transientUntil);
+        }
+
+        private void RefreshState(bool force = true)
         {
             if (_refreshing)
             {
@@ -452,6 +461,11 @@ namespace CouchSwitch.Widget
             _refreshing = true;
             try
             {
+                DateTime? written = null;
+                try { written = System.IO.File.GetLastWriteTimeUtc(_stateFilePath); }
+                catch (Exception) { } // If metadata is unavailable, try reading as usual.
+                if (!force && !ShouldReadState(written)) return;
+
                 bool exists;
                 bool isPaused = false;
                 string processName = string.Empty;
@@ -567,6 +581,8 @@ namespace CouchSwitch.Widget
                     }
                 }
                 StatusText.Text = status;
+                _lastStateWrite = written;
+                _ticksUntilRead = FallbackTicks;
             }
             finally
             {
@@ -809,6 +825,7 @@ namespace CouchSwitch.Widget
             // The app marks the switch as in progress in the state file; show it at once.
             SwitchButton.IsEnabled = false;
             SwitchText.Text = T("Switching…", "正在切换…");
+            _ticksUntilRead = 1;
         }
 
         /// <summary>
@@ -941,8 +958,7 @@ namespace CouchSwitch.Widget
                 ShowError(T("Couldn't start CouchSwitch. Start it from the desktop.",
                             "无法启动 CouchSwitch，请在桌面上启动它。"));
             }
-            // If it launched, the app writes the state file and the timer will flip the
-            // first row to Pause on the next tick.
+            _ticksUntilRead = 1;
         }
     }
 }

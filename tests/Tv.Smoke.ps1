@@ -19,6 +19,17 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class TvTestWindow {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr w, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(
+        IntPtr w, uint msg, IntPtr size, System.Text.StringBuilder text, uint flags, uint timeout, out IntPtr result);
+    public static string Status(IntPtr dialog) {
+        var text = new System.Text.StringBuilder(400);
+        IntPtr result;
+        if (SendMessageTimeout(GetDlgItem(dialog, 253), 13, (IntPtr)text.Capacity, text, 2, 300, out result) == IntPtr.Zero)
+            return "";
+        return text.ToString();
+    }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr p, IntPtr l);
@@ -129,6 +140,7 @@ try {
 
     # Test settings: quiet app, unusual hotkey, auto-pause aimed at the stand-in.
     SetValue Debug 0; SetValue TrayIcon 0; SetValue WidgetPause 0; SetValue Autostart 0
+    SetValue EpicInSteam 0; SetValue LsTargetFollowsScreen 0
     SetValue PauseKey 0x87; SetValue PauseKeyModifiers 7
     SetValue PauseOnSleep 1; SetValue ProcessNameToPause 'PauseTarget.exe'
 
@@ -144,6 +156,41 @@ try {
     Check 'the key is stored encrypted, not in clear text' ($saved.TvPskProtected.Length -gt 100 -and $saved.TvPskProtected -notmatch 'testkey')
 
     ''
+    'TV settings stay responsive while the mock is slow:'
+    SetValue TvMac ''
+    StartApp '1'
+    function Dialog([string]$Title) { [TvTestWindow]::FindWindow('#32770', $Title) }
+    function Command([IntPtr]$Window, [int]$Id) {
+        [void][TvTestWindow]::PostMessage($Window, 0x111, [IntPtr]$Id, [IntPtr]::Zero)
+    }
+    [void][TvTestWindow]::PostMessage($script:Window, 0x8002, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not (WaitUntil { (Dialog 'CouchSwitch Settings') -ne [IntPtr]::Zero } 8)) { throw 'Settings did not open' }
+    $settings = Dialog 'CouchSwitch Settings'
+    function OpenTvDialog {
+        Command $settings 228
+        if (-not (WaitUntil { (Dialog 'CouchSwitch TV and display') -ne [IntPtr]::Zero } 5)) { throw 'TV dialog did not open' }
+        Dialog 'CouchSwitch TV and display'
+    }
+    $dialog = OpenTvDialog
+    Control 'delayNext=1800'
+    Command $dialog 246
+    Check 'the connection test returns to the message loop' (WaitUntil { [TvTestWindow]::Status($dialog) -like 'Testing*' } 1)
+    Check 'a second request is disabled' (-not [TvTestWindow]::IsWindowEnabled([TvTestWindow]::GetDlgItem($dialog, 246)))
+    Command $dialog 2
+    Check 'cancel closes the dialog before the reply' (WaitUntil { (Dialog 'CouchSwitch TV and display') -eq [IntPtr]::Zero } 1)
+    $dialog = OpenTvDialog
+    Start-Sleep -Milliseconds 2100
+    Check 'a late reply does not update a reopened dialog' ([TvTestWindow]::Status($dialog) -like 'Now:*')
+    Command $dialog 246
+    Check 'a new test reports the model' (WaitUntil { [TvTestWindow]::Status($dialog) -like 'Connected*MOCK-TV*' } 5)
+    Command $dialog 1
+    Check 'save closes after the MAC lookup' (WaitUntil { (Dialog 'CouchSwitch TV and display') -eq [IntPtr]::Zero } 5)
+    Check 'the MAC was saved' ((Get-ItemProperty $Key).TvMac -eq 'AA:BB:CC:DD:EE:FF')
+    Command $settings 2
+    StopApp
+    SetValue TvMac ''   # Keep subsequent wake tests from sending a magic packet.
+    $env:COUCHSWITCH_FAKE_TV_MODE = $null
+
     'TV control from the command line:'
     Control 'failNext=2'
     Check '--tv-on retries, turns the TV on and selects HDMI 3' ((Run '--tv-on') -eq 0 -and (State).power -and (State).hdmi -eq 3)

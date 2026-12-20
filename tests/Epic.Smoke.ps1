@@ -182,7 +182,12 @@ try {
     $game = Start-Process -FilePath $fakeGame -ArgumentList '6' -PassThru
     Start-Sleep -Seconds 4
     Check 'it stays while the game runs' (-not $launch.HasExited)
+    # A launcher can hand over to a second executable before it exits.
+    $next = Start-Process -FilePath $fakeGame -ArgumentList '8' -PassThru
     $game.WaitForExit()
+    Start-Sleep -Seconds 4
+    Check 'a replacement in the same folder keeps the game running' (-not $next.HasExited -and -not $launch.HasExited)
+    $next.WaitForExit()
     Check 'it ends once the game has ended' ($launch.WaitForExit(10000) -and $launch.ExitCode -eq 0)
     if (-not $launch.HasExited) { $launch.Kill() }
 
