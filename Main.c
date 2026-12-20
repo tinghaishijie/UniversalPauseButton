@@ -3372,11 +3372,170 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 	return(TRUE);
 }
 
+// The dialog and worker each own a reference. Cancel drops the dialog's
+// reference immediately. A late reply can never reach a reopened dialog.
+typedef struct _TV_CHECK
+{
+	volatile LONG Owners;
+	int Command;
+	TV_CONFIG Tv;
+	wchar_t Model[64];
+	BOOL IsOn;
+	int Power;
+	int System;
+} TV_CHECK;
+
+static void ReleaseTvCheck(TV_CHECK* Check)
+{
+	if (InterlockedDecrement(&Check->Owners) == 0) free(Check);
+}
+
+static DWORD WINAPI TvCheckThread(LPVOID Parameter)
+{
+	TV_CHECK* Check = (TV_CHECK*)Parameter;
+	TV_CONFIG* Tv = &Check->Tv;
+	if (Check->Command == IDC_TV_FIND)
+	{
+		TvDiscover(Tv->Host, _countof(Tv->Host), 3500);
+	}
+	else if (Check->Command == IDC_TV_TEST)
+	{
+		Check->Power = TvGetPower(Tv, &Check->IsOn);
+		if (Check->Power == TV_OK)
+		{
+			Check->System = TvQuerySystem(Tv, Check->Model, _countof(Check->Model), NULL, 0);
+		}
+	}
+	else if (TvQuerySystem(Tv, NULL, 0, Tv->Mac, _countof(Tv->Mac)) != TV_OK || !Tv->Mac[0])
+	{
+		TvLookupMac(Tv->Host, Tv->Mac, _countof(Tv->Mac));
+	}
+	ReleaseTvCheck(Check);
+	return(0);
+}
+
+static void SaveTvSettings(HWND Window, const TV_CONFIG* Tv)
+{
+	CONFIG Config = gConfig;
+	Config.Tv = *Tv;
+	u32 Result = WriteRegistrySettings(&Config);
+	if (Result != ERROR_SUCCESS)
+	{
+		SetTvStatus(Window, L"Could not save the settings (error 0x%08lx).", Result);
+		return;
+	}
+	gConfig.Tv = *Tv;
+	UpdateWidgetState();
+	TvLog(L"TV settings saved.");
+	FrameGenFollowScreen(&gConfig.Tv, DisplayTvIsOnly(&gConfig.Tv));
+	EndDialog(Window, IDOK);
+}
+
+static void SetTvControlsEnabled(HWND Window, BOOL Enabled)
+{
+	for (HWND Item = GetWindow(Window, GW_CHILD); Item; Item = GetWindow(Item, GW_HWNDNEXT))
+	{
+		if (GetDlgCtrlID(Item) != IDCANCEL && (GetWindowLongW(Item, GWL_STYLE) & WS_TABSTOP))
+		{
+			EnableWindow(Item, Enabled);
+		}
+	}
+}
+
+#define TV_CHECK_TIMER 1
+
+static void StartTvCheck(HWND Window, int Command)
+{
+	TV_CONFIG Tv = { 0 };
+	if (Command != IDC_TV_FIND && !ReadTvControls(Window, &Tv)) return;
+	if (Command == IDOK && (!Tv.Host[0] || Tv.Mac[0]))
+	{
+		SaveTvSettings(Window, &Tv);
+		return;
+	}
+
+	TV_CHECK* Check = calloc(1, sizeof(*Check));
+	if (Check && SetTimer(Window, TV_CHECK_TIMER, 50, NULL))
+	{
+		Check->Command = Command;
+		Check->Tv = Tv;
+		Check->Owners = 2;
+		HANDLE Thread = CreateThread(NULL, 0, TvCheckThread, Check, 0, NULL);
+		if (Thread)
+		{
+			CloseHandle(Thread);
+			SetWindowLongPtrW(Window, DWLP_USER, (LONG_PTR)Check);
+			SetTvControlsEnabled(Window, FALSE);
+			SetTvStatus(Window, Command == IDC_TV_FIND ? L"Searching for a Sony TV..." :
+				Command == IDC_TV_TEST ? L"Testing the connection..." : L"Looking up the TV's MAC address...");
+			return;
+		}
+		KillTimer(Window, TV_CHECK_TIMER);
+	}
+	free(Check);
+	SetTvStatus(Window, L"Could not start the TV check. Please try again.");
+}
+
+static void FinishTvCheck(HWND Window, const TV_CHECK* Check)
+{
+	SetTvControlsEnabled(Window, TRUE);
+	if (Check->Command == IDOK)
+	{
+		SaveTvSettings(Window, &Check->Tv);
+		return;
+	}
+	SetFocus(GetDlgItem(Window, Check->Command));
+	if (Check->Command == IDC_TV_FIND)
+	{
+		if (Check->Tv.Host[0])
+		{
+			SetDlgItemTextW(Window, IDC_TV_HOST, Check->Tv.Host);
+			SetTvStatus(Window, L"Found a Sony TV at %s.", Check->Tv.Host);
+		}
+		else
+		{
+			SetTvStatus(Window, L"No Sony TV found. Make sure it is on and on the same network, or type its address.");
+		}
+	}
+	else if (Check->Power != TV_OK)
+	{
+		SetTvStatus(Window, L"Connection failed: %s.", TvDescribeError(Check->Power));
+	}
+	else if (Check->System != TV_OK)
+	{
+		SetTvStatus(Window, L"The TV answers, but %s.", TvDescribeError(Check->System));
+	}
+	else
+	{
+		SetTvStatus(Window, L"Connected, key accepted. %s%sThe TV is %s.",
+			Check->Model, Check->Model[0] ? L". " : L"", Check->IsOn ? L"on" : L"in standby");
+	}
+}
+
 INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam)
 {
 	UNREFERENCED_PARAMETER(LParam);
+	TV_CHECK* Check = (TV_CHECK*)GetWindowLongPtrW(Window, DWLP_USER);
 	switch (Message)
 	{
+		case WM_TIMER:
+			if (WParam != TV_CHECK_TIMER || !Check) return(FALSE);
+			if (InterlockedCompareExchange(&Check->Owners, 1, 1) == 1)
+			{
+				KillTimer(Window, TV_CHECK_TIMER);
+				SetWindowLongPtrW(Window, DWLP_USER, 0);
+				FinishTvCheck(Window, Check);
+				ReleaseTvCheck(Check);
+			}
+			return(TRUE);
+		case WM_DESTROY:
+			if (Check)
+			{
+				KillTimer(Window, TV_CHECK_TIMER);
+				SetWindowLongPtrW(Window, DWLP_USER, 0);
+				ReleaseTvCheck(Check);
+			}
+			break;
 		case WM_INITDIALOG:
 		{
 			const TV_CONFIG* Tv = &gConfig.Tv;
@@ -3413,80 +3572,10 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 			switch (LOWORD(WParam))
 			{
 				case IDC_TV_FIND:
-				{
-					wchar_t Host[64];
-					HCURSOR Old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-					BOOL Found = TvDiscover(Host, _countof(Host), 3500);
-					SetCursor(Old);
-					if (Found)
-					{
-						SetDlgItemTextW(Window, IDC_TV_HOST, Host);
-						SetTvStatus(Window, L"Found a Sony TV at %s.", Host);
-					}
-					else
-					{
-						SetTvStatus(Window, L"No Sony TV found. Make sure it is on and on the same network, or type its address.");
-					}
-					return(TRUE);
-				}
 				case IDC_TV_TEST:
-				{
-					TV_CONFIG Tv;
-					if (!ReadTvControls(Window, &Tv))
-					{
-						return(TRUE);
-					}
-					wchar_t Model[64] = L"";
-					BOOL IsOn = FALSE;
-					HCURSOR Old = SetCursor(LoadCursorW(NULL, IDC_WAIT));
-					int Power = TvGetPower(&Tv, &IsOn);
-					int System = Power == TV_OK ? TvQuerySystem(&Tv, Model, _countof(Model), NULL, 0) : Power;
-					SetCursor(Old);
-					if (Power != TV_OK)
-					{
-						SetTvStatus(Window, L"Connection failed: %s.", TvDescribeError(Power));
-					}
-					else if (System != TV_OK)
-					{
-						SetTvStatus(Window, L"The TV answers, but %s.", TvDescribeError(System));
-					}
-					else
-					{
-						SetTvStatus(Window, L"Connected, key accepted. %s%sThe TV is %s.",
-							Model, Model[0] != L'\0' ? L". " : L"", IsOn ? L"on" : L"in standby");
-					}
-					return(TRUE);
-				}
 				case IDOK:
-				{
-					CONFIG Config = gConfig;
-					if (!ReadTvControls(Window, &Config.Tv))
-					{
-						return(TRUE);
-					}
-					if (Config.Tv.Host[0] != L'\0' && Config.Tv.Mac[0] == L'\0')
-					{
-						// Needed to wake the TV's network interface from standby.
-						if (TvQuerySystem(&Config.Tv, NULL, 0, Config.Tv.Mac, _countof(Config.Tv.Mac)) != TV_OK ||
-							Config.Tv.Mac[0] == L'\0')
-						{
-							TvLookupMac(Config.Tv.Host, Config.Tv.Mac, _countof(Config.Tv.Mac));
-						}
-					}
-					u32 Result = WriteRegistrySettings(&Config);
-					if (Result != ERROR_SUCCESS)
-					{
-						SetTvStatus(Window, L"Could not save the settings (error 0x%08lx).", Result);
-						return(TRUE);
-					}
-					gConfig.Tv = Config.Tv;
-					UpdateWidgetState();
-					TvLog(L"TV settings saved.");
-					// Just turned on, or the rates changed: the screen in use gets its rate now.
-					FrameGenFollowScreen(&gConfig.Tv, DisplayTvIsOnly(&gConfig.Tv));
-					EndDialog(Window, IDOK);
+					if (!Check) StartTvCheck(Window, LOWORD(WParam));
 					return(TRUE);
-				}
 				case IDCANCEL:
 					EndDialog(Window, IDCANCEL);
 					return(TRUE);

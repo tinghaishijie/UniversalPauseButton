@@ -16,6 +16,7 @@ $tv = @{
     power = $false; hdmi = 0; volume = 10; mute = $false
     psk = $Psk                  # '' = no key required
     failNext = 0                # answer this many requests with HTTP 503 first
+    delayNext = 0               # milliseconds before answering the next TV request
     volumeUnsupported = $false  # refuse the REST volume calls, as with a soundbar
     requests = 0; ircc = @()
 }
@@ -50,6 +51,7 @@ while ($listener.IsListening) {
                     'hdmi' { $tv.hdmi = [int]$q[$name] }
                     'psk' { $tv.psk = $q[$name] }
                     'failNext' { $tv.failNext = [int]$q[$name] }
+                    'delayNext' { $tv.delayNext = [int]$q[$name] }
                     'volumeUnsupported' { $tv.volumeUnsupported = $q[$name] -eq '1' }
                     'stop' { Reply $ctx 200 '{}'; $listener.Stop(); exit 0 }
                 }
@@ -59,6 +61,7 @@ while ($listener.IsListening) {
         }
 
         $tv.requests++
+        if ($tv.delayNext -gt 0) { Start-Sleep -Milliseconds $tv.delayNext; $tv.delayNext = 0 }
         $body = (New-Object IO.StreamReader($ctx.Request.InputStream, [Text.Encoding]::UTF8)).ReadToEnd()
         if ($tv.failNext -gt 0) { $tv.failNext--; Reply $ctx 503 'busy'; continue }
         $authed = ($tv.psk -eq '') -or ($ctx.Request.Headers['X-Auth-PSK'] -eq $tv.psk)

@@ -593,13 +593,28 @@ const wchar_t* TvDescribeError(int Result)
 
 // ---- HTTP ------------------------------------------------------------------
 
+// WinHTTP pools connections within a session. Share one for the lifetime of the
+// app, keeping timeouts and authentication on each request.
+static INIT_ONCE gHttpInit = INIT_ONCE_STATIC_INIT;
+static HINTERNET gHttpSession;
+
+static BOOL CALLBACK OpenTvSession(PINIT_ONCE Once, PVOID Parameter, PVOID* Context)
+{
+	UNREFERENCED_PARAMETER(Once);
+	UNREFERENCED_PARAMETER(Parameter);
+	UNREFERENCED_PARAMETER(Context);
+	gHttpSession = WinHttpOpen(L"CouchSwitch", WINHTTP_ACCESS_TYPE_NO_PROXY,
+		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+	return(gHttpSession != NULL);
+}
+
 // POSTs Body to http://<Tv->Host><Path>. Returns the HTTP status code, or
 // TV_ERR_NETWORK / TV_ERR_CONFIG. The response body is copied into Response.
 static int HttpPost(const TV_CONFIG* Tv, const wchar_t* Path, const wchar_t* ContentType,
 	const wchar_t* ExtraHeader, const char* Body, char* Response, DWORD ResponseSize, DWORD TimeoutMs)
 {
 	int Result = TV_ERR_NETWORK;
-	HINTERNET Session = NULL, Connection = NULL, Request = NULL;
+	HINTERNET Connection = NULL, Request = NULL;
 	wchar_t HostName[64];
 	INTERNET_PORT Port = 80;
 
@@ -641,22 +656,19 @@ static int HttpPost(const TV_CONFIG* Tv, const wchar_t* Path, const wchar_t* Con
 		return(TV_ERR_NETWORK);
 	}
 
-	// The TV is on the LAN: never route through a system proxy.
-	Session = WinHttpOpen(L"CouchSwitch", WINHTTP_ACCESS_TYPE_NO_PROXY,
-		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-	if (Session == NULL)
+	if (!InitOnceExecuteOnce(&gHttpInit, OpenTvSession, NULL, NULL))
 	{
 		goto Exit;
 	}
-	WinHttpSetTimeouts(Session, (int)TimeoutMs, (int)TimeoutMs, (int)TimeoutMs, (int)TimeoutMs);
-	Connection = WinHttpConnect(Session, HostName, Port, 0);
+	Connection = WinHttpConnect(gHttpSession, HostName, Port, 0);
 	if (Connection == NULL)
 	{
 		goto Exit;
 	}
 	Request = WinHttpOpenRequest(Connection, L"POST", Path, NULL, WINHTTP_NO_REFERER,
 		WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
-	if (Request == NULL)
+	if (Request == NULL ||
+		!WinHttpSetTimeouts(Request, (int)TimeoutMs, (int)TimeoutMs, (int)TimeoutMs, (int)TimeoutMs))
 	{
 		goto Exit;
 	}
@@ -697,7 +709,6 @@ Exit:
 	SecureZeroMemory(Headers, sizeof(Headers));
 	if (Request != NULL) WinHttpCloseHandle(Request);
 	if (Connection != NULL) WinHttpCloseHandle(Connection);
-	if (Session != NULL) WinHttpCloseHandle(Session);
 	return(Result);
 }
 
