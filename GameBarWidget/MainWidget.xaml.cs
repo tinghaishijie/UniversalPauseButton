@@ -14,8 +14,7 @@ using Windows.UI.Xaml.Navigation;
 namespace CouchSwitch.Widget
 {
     /// <summary>
-    /// The widget page: a Pause/Resume row, a Switch display row, a TV volume row and,
-    /// when Lossless Scaling is installed, a frame generation row.
+    /// Frame generation (when installed), pause/resume, display, and TV volume.
     ///
     /// Widget -> app: each button signals a named event that CouchSwitch.exe creates
     /// (Global\CouchSwitchPause, Global\CouchSwitchDisplay, Global\CouchSwitchVolumeDown,
@@ -139,7 +138,7 @@ namespace CouchSwitch.Widget
         private long _lastStepMs = -100000;      // when a volume button last sent a step
         private int _stepsThisHold;              // steps sent by the hold in progress
         private bool _selfFocusing;              // true while this page moves focus itself
-        private int _frameGenState = FrameGenNone;   // what the fourth row can do right now
+        private int _frameGenState = FrameGenNone;   // what the frame generation row can do right now
         private long _frameGenSeen = -1;         // number of the last frame generation result shown; -1: none read yet
 
         public MainWidget()
@@ -174,9 +173,9 @@ namespace CouchSwitch.Widget
 
             ApplyTheme(ElementTheme.Dark, 1.0);
 
-            // Down from the second row lands in the middle of the volume row.
+            FrameGenButton.XYFocusDown = PauseButton;
+            SwitchButton.XYFocusUp = PauseButton;
             SwitchButton.XYFocusDown = MuteButton;
-            FrameGenButton.XYFocusUp = MuteButton;
             MuteText.Text = T("Mute TV", "电视静音");
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeDownButton, T("TV volume down", "电视音量减"));
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeUpButton, T("TV volume up", "电视音量加"));
@@ -220,6 +219,8 @@ namespace CouchSwitch.Widget
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             base.OnNavigatedTo(e);
+            // Determine the first visible action before Game Bar assigns focus.
+            RefreshState();
             _widget = e.Parameter as XboxGameBarWidget;
             if (_widget != null)
             {
@@ -260,7 +261,7 @@ namespace CouchSwitch.Widget
             ApplyOnLook(FrameGenButton, FrameGenOnPlate, FrameGenContent, _frameGenState == FrameGenOn);
         }
 
-        // While something is paused the first row is drawn inverted (light with dark text
+        // While something is paused the pause row is drawn inverted (light with dark text
         // in the dark theme), the way Game Bar draws a control that is "on".
         private void ApplyPausedLook()
         {
@@ -310,6 +311,9 @@ namespace CouchSwitch.Widget
 
         // ---- focus -------------------------------------------------------------
 
+        private Button FirstAction => FrameGenButton.Visibility == Visibility.Visible
+            && FrameGenButton.IsEnabled ? FrameGenButton : PauseButton;
+
         /// <summary>
         /// Keeps controller focus starting on the first row.
         ///
@@ -348,14 +352,15 @@ namespace CouchSwitch.Widget
                 return;
             }
 
-            if (!ReferenceEquals(args.NewFocusedElement, PauseButton))
+            var first = FirstAction;
+            if (!ReferenceEquals(args.NewFocusedElement, first))
             {
                 _selfFocusing = true;
                 try
                 {
-                    bool redirected = ReferenceEquals(args.OldFocusedElement, PauseButton)
+                    bool redirected = ReferenceEquals(args.OldFocusedElement, first)
                         ? args.TryCancel()
-                        : args.TrySetNewFocusedElement(PauseButton);
+                        : args.TrySetNewFocusedElement(first);
                     LogFocus("sent to first row: " + redirected);
                 }
                 catch (Exception ex)
@@ -375,7 +380,7 @@ namespace CouchSwitch.Widget
             var ignore = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
             {
                 _selfFocusing = true;
-                try { PauseButton.Focus(FocusState.Keyboard); } catch { }
+                try { FirstAction.Focus(FocusState.Keyboard); } catch { }
                 finally { _selfFocusing = false; }
             });
         }
@@ -591,7 +596,7 @@ namespace CouchSwitch.Widget
         }
 
         /// <summary>
-        /// The second row offers whichever screen is not in use. It is disabled while a
+        /// The display row offers whichever screen is not in use. It is disabled while a
         /// switch is running, and when the app is not running or too old.
         /// </summary>
         private void UpdateSwitchButton(bool appRunning, string screen, bool switching)
@@ -622,7 +627,7 @@ namespace CouchSwitch.Widget
         }
 
         /// <summary>
-        /// The third row needs the app running with a TV set up. A volume result that the
+        /// The volume row needs the app running with a TV set up. A volume result that the
         /// app has published since the last look is shown in the status line for a moment.
         /// </summary>
         private void UpdateVolumeRow(bool available, string report)
@@ -682,7 +687,7 @@ namespace CouchSwitch.Widget
         }
 
         /// <summary>
-        /// The fourth row is there when Lossless Scaling is installed. It offers to start
+        /// The first row is there when Lossless Scaling is installed. It offers to start
         /// or stop scaling (which is where the generated frames come from), is drawn "on"
         /// while Lossless Scaling scales, and says how the last press ended.
         /// </summary>
@@ -705,6 +710,7 @@ namespace CouchSwitch.Widget
                 ApplyOnLook(FrameGenButton, FrameGenOnPlate, FrameGenContent, state == FrameGenOn);
             }
             FrameGenButton.Visibility = state == FrameGenNone ? Visibility.Collapsed : Visibility.Visible;
+            PauseButton.XYFocusUp = state == FrameGenNone ? null : FrameGenButton;
             FrameGenText.Text =
                 state == FrameGenOn ? T("Stop frame generation", "关闭补帧")
                 : state == FrameGenWaiting ? T("Waiting for Game Bar…", "等待 Game Bar 关闭…")

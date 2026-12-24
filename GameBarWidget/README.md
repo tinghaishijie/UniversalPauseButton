@@ -1,14 +1,10 @@
 # CouchSwitch — Xbox Game Bar widget
 
-This is a small [Xbox Game Bar](https://learn.microsoft.com/gaming/game-bar/) widget that
-adds a single **Pause / Resume** button to Game Bar. It lets you pause/resume with a
-**controller** in the **Xbox full-screen experience (Xbox Mode / FSE)**.
-
-A background app can't receive controller input while the FSE shell or Game Bar is in the
-foreground — that shell takes exclusive control of the controller. Game Bar widgets,
-however, still receive gamepad navigation in FSE. So you can open Game Bar, focus this
-widget, and press **A** to toggle pausing. (The keyboard pause hotkey also keeps working in
-FSE, since it's a system-level global hotkey.)
+The [Xbox Game Bar](https://learn.microsoft.com/gaming/game-bar/) widget puts frame
+generation first, followed by Pause / Resume, the display switch and TV volume.
+If Lossless Scaling is not installed, Pause becomes the first button. Game Bar
+widgets receive controller navigation in Xbox Mode. The keyboard pause hotkey
+also works independently of the widget.
 
 ## How it talks to the main app
 
@@ -96,7 +92,7 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 1. Open Game Bar (**Xbox button** on the controller, or **Win + G**).
 2. Open the **Widget menu** and enable **CouchSwitch**.
 3. Pin/favorite it so it is easy to reach in the Xbox full-screen experience.
-4. Focus the widget with the controller and press **A** on the **Pause / Resume** button.
+4. Enter the widget and press **A** for frame generation, or **Down** then **A** to pause or resume. Without Lossless Scaling, Pause is first.
 
 ## Notes
 
@@ -125,7 +121,7 @@ The following was verified with VS 2019. Adjust the MSBuild path to your install
 
 ## Switch display button
 
-The second button moves the picture between the desk monitor and the TV. It signals a
+The display switch button moves the picture between the desk monitor and the TV. It signals a
 second named event, `Global\CouchSwitchDisplay`
 (`SWITCH_SIGNAL_EVENT_NAME` in `..\Main.h`), and the main app does the work: to the TV it
 turns the TV on, shows Windows on the TV only and enters Xbox Mode; to the monitor it leaves
@@ -138,7 +134,7 @@ still running. With an app older than 1.3 those lines are missing and the button
 
 ## TV volume row
 
-The third row sets the volume of the TV: volume down, mute, volume up. Each press signals
+The bottom row sets the volume of the TV: volume down, mute, volume up. Each press signals
 one of three more named events (`Global\CouchSwitchVolumeDown`, `Global\CouchSwitchVolumeUp`,
 `Global\CouchSwitchMute`; see `Main.h`), and the main app sends the request to the TV over
 the network, the same way `--tv-volume-up`, `--tv-volume-down` and `--tv-mute` do. The app
@@ -159,7 +155,7 @@ soundbar). The widget shows a new result in its status line for a few seconds.
 
 ## Frame generation row
 
-The fourth row switches Lossless Scaling on and off for the game: its scaling, which is
+The top row switches Lossless Scaling on and off for the game: its scaling, which is
 where its generated frames come from. It is only there when Lossless Scaling is installed.
 The press signals `Global\CouchSwitchFrameGen` (see `Main.h`), and the main app presses
 Lossless Scaling's own keyboard shortcut, read from Lossless Scaling's settings. Lossless
@@ -261,18 +257,16 @@ full-width 48px buttons with a centred icon and label, 6px corners, 18px text an
 `#3E434B` fill with a `#6B7584` outline. The volume row is three such buttons side by
 side, 8px apart, the middle one twice as wide. It takes its theme and background opacity from
 Game Bar (`RequestedTheme`, `RequestedOpacity`); the light theme colours mirror the dark
-ones and have not been compared against Game Bar. While something is paused the first
-row is drawn inverted (light with dark text), like a Game Bar control that is "on"; so is
-the fourth row while Lossless Scaling scales. The light fill is a plate inside the row and
+ones and have not been compared against Game Bar. The Pause and frame generation buttons use an inverted fill when active. The light fill is a plate inside the row and
 the dark text is set on the icon and the label themselves, not on the row: the stock button
 template swaps the row's own fill for its hover and pressed fills, and after the row has
-been under the pointer its text colour no longer reaches the label. The window is 64px taller than with three
-rows, to hold the fourth. On a Chinese system the texts are shown in Chinese.
+been under the pointer its text colour no longer reaches the label. The optional frame generation row uses 64 px including its spacing. On a Chinese system the texts are shown in Chinese.
 
 ## Controller focus
 
-Moving down from the second row lands on the middle button of the volume row; left and
-right move along that row, and up from the fourth row lands on the middle button too. Moving down from Game Bar's tab bar lands on the first row. Game Bar gives the widget
+Moving down from the Game Bar tabs lands on frame generation when available, otherwise on Pause.
+Down from frame generation moves to Pause, followed by the display switch, then Mute.
+Left and right move along the volume row. Game Bar gives the widget
 focus and then forwards the key press that caused the move (2 to 6 ms later), which
 used to carry the focus on to the second row; the widget drops that one key press.
 
