@@ -33,6 +33,7 @@
 #include <Windows.h>
 #include <TlHelp32.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <dwmapi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@
 #include "FrameGen.h"
 #include "Tv.h"
 #include "Display.h"
+#include "Stream.h"
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -62,7 +64,7 @@
 #define LS_WATCH_MS            6000   // How long after that Xbox Mode may still put the window on screen.
 #define LS_UNSEEN_HIDE_MS       300
 #define LS_MAX_HIDES              5
-#define LS_MAX_REFUSALS          12   // Bound retries when Windows refuses to hide the window.
+#define LS_HIDE_WAIT_MS         500   // Let the other UI thread handle an asynchronous request.
 #define ELEVATED_WAIT_MS      60000
 
 // A key no keyboard has. Pressed while Alt or Win is still held, it keeps their release
@@ -91,6 +93,9 @@ static HWND gNotify = NULL;
 static UINT gNotifyMessage = 0;
 
 static char* ReadSettings(const wchar_t* Path, DWORD* SizeOut);
+static HWND LsMainWindow(void);
+static BOOL LsNeedsAdmin(DWORD Pid);
+static int RunFrameGenElevated(const wchar_t* Arguments);
 static void RetargetText(const char* Xml, DWORD Target, char* Out, int* Profiles, int* Differing, double* OldValue);
 
 // ---- test hooks ---------------------------------------------------------------
@@ -655,6 +660,21 @@ void FrameGenDescribe(wchar_t* Text, size_t TextCount)
 		States[State], Hotkey.Name[0] ? Hotkey.Name : L"not found",
 		Known ? L"" : L" (a key this app cannot send)", Target,
 		Front, GameBarInFront() ? L" (Game Bar or no window: a press would wait)" : L"");
+	wchar_t Test[MAX_PATH];
+	if (!TestFolder(Test, _countof(Test)) && State != FRAMEGEN_STOPPED)
+	{
+		HWND Window = LsMainWindow();
+		DWORD Pid = 0;
+		if (Window) GetWindowThreadProcessId(Window, &Pid);
+		wchar_t Details[128];
+		swprintf_s(Details, _countof(Details), L"; LS panel: %s%s%s (PID %lu)%s",
+			!Window ? L"not found" : !IsWindowVisible(Window) ? L"hidden" :
+			IsIconic(Window) ? L"minimized" : L"visible",
+			Window && IsZoomed(Window) ? L", maximized" : L"",
+			Window && Window == GetForegroundWindow() ? L", foreground" : L"",
+			Pid, LsNeedsAdmin(Pid) ? L", elevated above helper" : L"");
+		if (wcslen(Text) + wcslen(Details) < TextCount) wcscat_s(Text, TextCount, Details);
+	}
 }
 
 // ---- the target frame rate follows the screen --------------------------------------
@@ -768,8 +788,36 @@ static BOOL CALLBACK FindLsWindowProc(HWND Window, LPARAM Parameter)
 	{
 		return(TRUE);
 	}
+	DWORD Pid = 0;
+	if (!GetWindowThreadProcessId(Window, &Pid) || !Pid || Pid != RunningLsId()) return(TRUE);
 	*(HWND*)Parameter = Window;
 	return(FALSE);
+}
+
+static HWND LsMainWindow(void)
+{
+	HWND Window = NULL;
+	EnumWindows(FindLsWindowProc, (LPARAM)&Window);
+	return(Window);
+}
+
+// A process may be allowed to restart LS but unable to manage its
+// elevated window. Read only the elevation flag, before restarting it.
+static BOOL LsNeedsAdmin(DWORD Pid)
+{
+	if (!Pid || IsUserAnAdmin()) return(FALSE);
+	HANDLE Process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Pid);
+	if (!Process) return(FALSE);
+	TOKEN_ELEVATION Level = { 0 };
+	DWORD Size = 0;
+	HANDLE Token;
+	if (OpenProcessToken(Process, TOKEN_QUERY, &Token))
+	{
+		GetTokenInformation(Token, TokenElevation, &Level, sizeof(Level), &Size);
+		CloseHandle(Token);
+	}
+	CloseHandle(Process);
+	return(Level.TokenIsElevated != 0);
 }
 
 // TRUE while the taskbar is on screen: on the desktop it is, in Xbox Mode it is not.
@@ -825,108 +873,109 @@ static void WaitForLsWindow(DWORD Timeout)
 	}
 }
 
-// Lossless Scaling's "start minimized" shows its window and hides it straight away. In
-// Xbox Mode the shell answers a new window by showing it again a moment later, in front
-// and maximized, and Lossless Scaling, which believes the window hidden, can no longer
-// hide it. So in Xbox Mode the freshly started window is watched for a few seconds and
-// hidden again each time it is on screen. On the desktop nothing is done. Report gets a
-// sentence for the log about what was seen and done (empty on the desktop).
+// Only affect the WPF control panel. The rendering overlay is a different
+// class and is never minimized or closed. Recheck ownership before each try.
+static BOOL HideLsPanel(HWND Window)
+{
+	ULONGLONG Deadline = GetTickCount64() + LS_HIDE_WAIT_MS;
+	int Request = 0;
+	do
+	{
+		if (!IsWindowVisible(Window) || IsIconic(Window)) return(TRUE);
+		if (LsMainWindow() != Window || (!XboxModeQuery() && TaskbarShown())) return(FALSE);
+		if (Request == 0) ShowWindowAsync(Window, SW_HIDE);
+		else if (Request == 3)
+			SetWindowPos(Window, NULL, 0, 0, 0, 0, SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW |
+				SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+		else if (Request == 8) ShowWindowAsync(Window, SW_SHOWMINNOACTIVE);
+		Request++;
+		Sleep(25);
+	} while (GetTickCount64() < Deadline);
+	return(!IsWindowVisible(Window) || IsIconic(Window));
+}
+
+// Manual recovery for a panel already put in front by Xbox Mode. It never
+// changes target FPS or restarts LS, and does nothing on the normal desktop.
+BOOL FrameGenTray(void)
+{
+	wchar_t Test[MAX_PATH];
+	if (TestFolder(Test, _countof(Test)) || DisplayFakeMode() >= 0 || !XboxModeQuery()) return(FALSE);
+	HWND Window = LsMainWindow();
+	if (!Window || !IsWindowVisible(Window) || IsIconic(Window)) return(TRUE);
+	DWORD Pid = 0;
+	GetWindowThreadProcessId(Window, &Pid);
+	if (LsNeedsAdmin(Pid))
+		return(RunFrameGenElevated(L"--framegen-tray") == 0);
+	BOOL Ok = HideLsPanel(Window);
+	TvLog(L"Lossless Scaling: panel %s in Xbox Mode.", Ok ? L"put away" : L"still visible");
+	return(Ok);
+}
+
+// Observe the full startup interval. In Xbox Mode an initial show, an
+// app-initiated hide and a second, maximized show can arrive in a burst.
 static void KeepInTray(wchar_t* Report, size_t ReportCount)
 {
-	Report[0] = L'\0';
-	// Either sign will do: right after Xbox Mode has been entered they need not agree yet.
-	if (!XboxModeQuery() && TaskbarShown())
-	{
-		return;
-	}
-	HWND Window = NULL;
-	int Shows = 0, Hides = 0, Refused = 0;
-	const wchar_t* End = L"";
+	Report[0] = 0;
+	if (!XboxModeQuery() && TaskbarShown()) return;
 	HWINEVENTHOOK Hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, NULL,
 		LsWindowEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 	ULONGLONG Deadline = GetTickCount64() + LS_WINDOW_WAIT_MS;
-	while (Window == NULL && GetTickCount64() < Deadline)
+	HWND Window = NULL;
+	while (!Window && GetTickCount64() < Deadline)
 	{
-		EnumWindows(FindLsWindowProc, (LPARAM)&Window);
-		if (Window == NULL)
+		Window = LsMainWindow();
+		if (!Window) WaitForLsWindow(Hook ? 100 : 30);
+	}
+	int Shows = 0, Hides = 0, Failed = 0;
+	BOOL SeenHidden = FALSE, WasVisible = FALSE;
+	ULONGLONG VisibleSince = 0, NextTry = 0;
+	Deadline = GetTickCount64() + LS_WATCH_MS;
+	while (Window && GetTickCount64() < Deadline)
+	{
+		ULONGLONG Now = GetTickCount64();
+		if (!IsWindow(Window))
 		{
-			WaitForLsWindow(Hook ? 100 : 16);
+			// An LS self-relaunch may replace the first window.
+			Window = LsMainWindow();
+			if (!Window) break;
+			WasVisible = FALSE;
 		}
-	}
-	if (Window == NULL)
-	{
-		End = L" Its window did not appear.";
-	}
-	else
-	{
-		ULONGLONG Start = GetTickCount64();
-		BOOL WasVisible = FALSE, SeenHidden = FALSE;
-		ULONGLONG VisibleSince = 0;
-		while (GetTickCount64() - Start < LS_WATCH_MS)
+		if (!IsWindowVisible(Window) || IsIconic(Window))
 		{
-			ULONGLONG Now = GetTickCount64();
-			if (!IsWindow(Window))
+			WasVisible = FALSE;
+			SeenHidden = TRUE;
+		}
+		else
+		{
+			if (!WasVisible)
 			{
-				End = L" The window went away.";
-				break;
+				WasVisible = TRUE;
+				VisibleSince = Now;
+				Shows++;
 			}
-			if (!IsWindowVisible(Window))
+			if (Now >= NextTry && (SeenHidden || IsZoomed(Window) || Now - VisibleSince >= LS_UNSEEN_HIDE_MS))
 			{
-				WasVisible = FALSE;
-				SeenHidden = TRUE;
-			}
-			else
-			{
-				if (!WasVisible)
+				if (!XboxModeQuery() && TaskbarShown()) break;
+				if (HideLsPanel(Window))
 				{
-					WasVisible = TRUE;
-					VisibleSince = Now;
-					Shows++;
+					WasVisible = FALSE;
+					SeenHidden = TRUE;
+					if (++Hides >= LS_MAX_HIDES) break;
 				}
-				// The first showing is the program's own and is left to it, unless it is
-				// maximized or lasts: then it is the shell's, or the program's hide was missed.
-				if (SeenHidden || IsZoomed(Window) || Now - VisibleSince >= LS_UNSEEN_HIDE_MS)
+				else
 				{
-					if (TaskbarShown())
-					{
-						End = L" The desktop came back, so the window was left alone.";
-						break;
-					}
-					ShowWindow(Window, SW_HIDE);
-					if (IsWindowVisible(Window))
-					{
-						// Windows said no (this program lacks the rights) or not yet: try again.
-						if (++Refused >= LS_MAX_REFUSALS)
-						{
-							End = L" Windows did not let this program hide it.";
-							break;
-						}
-					}
-					else
-					{
-						Hides++;
-						WasVisible = FALSE;
-						SeenHidden = TRUE;
-						if (Hides >= LS_MAX_HIDES)
-						{
-							End = L" It kept coming back; given up.";
-							break;
-						}
-					}
+					Failed++;
+					NextTry = GetTickCount64() + 250;
 				}
 			}
-			// Catch missed events and a window that is maximized after its first show.
-			WaitForLsWindow(WasVisible || !Hook ? 16 : 100);
 		}
+		WaitForLsWindow(WasVisible || !Hook ? 30 : 100);
 	}
 	if (Hook) UnhookWinEvent(Hook);
-	wchar_t Tries[80] = L"";
-	if (Refused > 0)
-	{
-		swprintf_s(Tries, _countof(Tries), L" (%d tr%s to hide it had no effect)", Refused, Refused == 1 ? L"y" : L"ies");
-	}
-	swprintf_s(Report, ReportCount, L" In Xbox Mode: its window came on screen %d time%s and was put back in the tray %d time%s%s.%s",
-		Shows, Shows == 1 ? L"" : L"s", Hides, Hides == 1 ? L"" : L"s", Tries, End);
+	HWND Final = LsMainWindow();
+	swprintf_s(Report, ReportCount, L" Xbox Mode LS panel: %d shows, %d put away, %d failed attempts, final state %s (helper %s).",
+		Shows, Hides, Failed, !Final ? L"absent" : !IsWindowVisible(Final) ? L"hidden" :
+		IsIconic(Final) ? L"minimized" : L"visible", IsUserAnAdmin() ? L"elevated" : L"standard");
 }
 
 // Ends the running Lossless Scaling, writes the settings and starts it again. Needs the
@@ -1012,20 +1061,22 @@ static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* N
 	return(Started ? FRAMEGEN_TARGET_SET : FRAMEGEN_TARGET_FAILED);
 }
 
-// Runs this program again with administrator rights for the restart, and waits for it.
 static int RestartWithTargetElevated(const wchar_t* Path, DWORD Target)
 {
-	wchar_t ExePath[MAX_PATH];
 	wchar_t Arguments[MAX_PATH + 64];
+	if (swprintf_s(Arguments, _countof(Arguments), L"--framegen-target-elevated %lu %s", Target, Path) < 0)
+		return(FRAMEGEN_TARGET_FAILED);
+	return(RunFrameGenElevated(Arguments));
+}
+
+// Run just the one-shot LS helper with the Windows elevation prompt.
+static int RunFrameGenElevated(const wchar_t* Arguments)
+{
+	wchar_t ExePath[MAX_PATH];
 	SHELLEXECUTEINFOW Launch = { sizeof(Launch) };
 	DWORD ExitCode = FRAMEGEN_TARGET_FAILED;
-
 	DWORD Length = GetModuleFileNameW(NULL, ExePath, _countof(ExePath));
-	if (Length == 0 || Length >= _countof(ExePath) ||
-		swprintf_s(Arguments, _countof(Arguments), L"--framegen-target-elevated %lu %s", Target, Path) < 0)
-	{
-		return(FRAMEGEN_TARGET_FAILED);
-	}
+	if (!Length || Length >= _countof(ExePath)) return(FRAMEGEN_TARGET_FAILED);
 	Launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
 	Launch.lpVerb = L"runas";
 	Launch.lpFile = ExePath;
@@ -1033,7 +1084,7 @@ static int RestartWithTargetElevated(const wchar_t* Path, DWORD Target)
 	Launch.nShow = SW_HIDE;
 	if (!ShellExecuteExW(&Launch) || Launch.hProcess == NULL)
 	{
-		TvLog(L"Lossless Scaling's target frame rate: Lossless Scaling runs as administrator, and the administrator rights to restart it were not given (error %lu); nothing changed.", GetLastError());
+		TvLog(L"Lossless Scaling: Windows did not start the elevated helper (error %lu).", GetLastError());
 		return(FRAMEGEN_TARGET_FAILED);
 	}
 	if (WaitForSingleObject(Launch.hProcess, ELEVATED_WAIT_MS) != WAIT_OBJECT_0 || !GetExitCodeProcess(Launch.hProcess, &ExitCode))
@@ -1093,10 +1144,18 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
 	}
 	else
 	{
+		DWORD Pid = FindProcess(LS_PROCESS_NAME);
+		// Access to terminate a process does not guarantee permission to
+		// hide its window. Start the restart AND watcher at LS's level.
+		if (!Elevated && XboxModeQuery() && LsNeedsAdmin(Pid))
+		{
+			free(NewText);
+			return(RestartWithTargetElevated(Path, Target));
+		}
 		BOOL Allowed = TRUE;
 		TvLog(L"Lossless Scaling's target frame rate: %.0f in %d profile%s, wanted %lu. Restarting Lossless Scaling.",
 			OldValue, Differing, Differing == 1 ? L"" : L"s", Target);
-		Result = RestartWithTarget(FindProcess(LS_PROCESS_NAME), Path, NewText, Target, &Allowed);
+		Result = RestartWithTarget(Pid, Path, NewText, Target, &Allowed);
 		if (!Allowed)
 		{
 			if (Elevated)
@@ -1140,28 +1199,41 @@ int FrameGenSetTargetElevated(const wchar_t* Arguments)
 	return(SetTargetAt(End, Target, TRUE));
 }
 
-void FrameGenFollowScreen(const TV_CONFIG* Tv, BOOL OnTv)
+// A disconnect can arrive before the previous worker has written Settings.xml.
+// Serialize restarts and pick the rate for the screen that is in use now.
+int FrameGenApplyScreenTarget(const TV_CONFIG* Tv)
 {
-	if (!Tv->LsTargetFollowsScreen)
+	if (!Tv->LsTargetFollowsScreen) return(FRAMEGEN_TARGET_UNCHANGED);
+	// Give an immediate reconnect time to claim the display. Only this
+	// detached helper waits. This does not block Sunshine or the desktop.
+	if (!StreamPending()) Sleep(750);
+	HANDLE Lock = CreateMutexW(NULL, FALSE, L"Local\\CouchSwitch.FrameGenFollow");
+	if (!Lock) return(FRAMEGEN_TARGET_FAILED);
+	DWORD Wait = WaitForSingleObject(Lock, ELEVATED_WAIT_MS + LS_WINDOW_WAIT_MS + LS_WATCH_MS);
+	int Result = FRAMEGEN_TARGET_FAILED;
+	if (Wait == WAIT_OBJECT_0 || Wait == WAIT_ABANDONED)
 	{
-		return;
+		// A saved layout can outlive the virtual display during sleep recovery.
+		// Use Windows' active output, not the presence of that file.
+		int Screen = StreamSettledTarget(Tv);
+		switch (Screen)
+		{
+			case DISPLAY_TARGET_VIRTUAL: Result = FrameGenSetTarget(Tv->LsTargetOnVirtual); break;
+			case DISPLAY_TARGET_TV:      Result = FrameGenSetTarget(Tv->LsTargetOnTv); break;
+			case DISPLAY_TARGET_MONITOR: Result = FrameGenSetTarget(Tv->LsTargetOnMonitor); break;
+			default: TvLog(L"Lossless Scaling: no active display identified; keeping current rate."); break;
+		}
+		ReleaseMutex(Lock);
 	}
-	DWORD Target = OnTv ? Tv->LsTargetOnTv : Tv->LsTargetOnMonitor;
+	CloseHandle(Lock);
+	return(Result);
+}
+
+void FrameGenFollowScreen(const TV_CONFIG* Tv)
+{
 	wchar_t Path[MAX_PATH];
-	DWORD Size = 0;
-	char* Xml = SettingsPath(Path, _countof(Path)) ? ReadSettings(Path, &Size) : NULL;
-	if (Xml == NULL)
-	{
-		return;   // Lossless Scaling is not installed.
-	}
-	int Profiles = 0, Differing = 0;
-	double OldValue = 0;
-	RetargetText(Xml, Target, NULL, &Profiles, &Differing, &OldValue);
-	free(Xml);
-	if (Differing == 0)
-	{
-		return;
-	}
+	if (!Tv->LsTargetFollowsScreen || !SettingsPath(Path, _countof(Path)) ||
+		GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES) return;
 
 	// The rest takes seconds (a restart, and in Xbox Mode a watch over its window), so it
 	// is left to a copy of this program that nobody waits for.
@@ -1171,7 +1243,7 @@ void FrameGenFollowScreen(const TV_CONFIG* Tv, BOOL OnTv)
 	PROCESS_INFORMATION Process = { 0 };
 	DWORD Length = GetModuleFileNameW(NULL, ExePath, _countof(ExePath));
 	if (Length == 0 || Length >= _countof(ExePath) ||
-		swprintf_s(CommandLine, _countof(CommandLine), L"\"%s\" --framegen-target %s", ExePath, OnTv ? L"tv" : L"monitor") < 0)
+		swprintf_s(CommandLine, _countof(CommandLine), L"\"%s\" --framegen-target follow", ExePath) < 0)
 	{
 		return;
 	}

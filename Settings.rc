@@ -18,7 +18,7 @@ BEGIN
     CONTROL "Select button opens Steam menus", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
     CONTROL "Xbox button opens Game Bar only: hide it from Steam (restart Steam to apply)", IDC_STEAM_XBOX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 95, 365, 13
     CONTROL "Show installed Epic Games Store games in Steam's library (restart Steam to see changes)", IDC_EPIC_STEAM, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 113, 385, 13
-    CONTROL "Enter Xbox Mode right away: skip the Windows prompt to restart first", IDC_XBOX_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 131, 365, 13
+    CONTROL "Enter Xbox Mode right away without confirmation or restart", IDC_XBOX_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 131, 365, 13
     CONTROL "Hide the resting mouse pointer in Xbox Mode, unless Game Bar's Gamepad Cursor is on", IDC_HIDE_CURSOR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 149, 365, 13
     CONTROL "Bluetooth controllers can wake the PC from sleep (asks for administrator rights)", IDC_BT_WAKE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 167, 365, 13
     LTEXT "", IDC_BT_WAKE_STATUS, 32, 182, 353, 11
@@ -36,12 +36,34 @@ BEGIN
 
     LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 315, 392, 14
     PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 339, 90, 16
+    PUSHBUTTON "Windows...", IDC_WINDOW_LAYOUT, 110, 339, 62, 16
     DEFPUSHBUTTON "Save && close", IDOK, 178, 339, 86, 16
     PUSHBUTTON "Cancel", IDCANCEL, 270, 339, 64, 16
     PUSHBUTTON "Apply", IDC_APPLY, 340, 339, 64, 16
 END
 
-IDD_TV_SETTINGS DIALOGEX 0, 0, 330, 384
+IDD_WINDOW_LAYOUT DIALOGEX 0, 0, 336, 292
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "CouchSwitch window layout"
+FONT 9, "Segoe UI"
+BEGIN
+    CONTROL "Adjust windows after switching displays", IDC_LAYOUT_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 12, 308, 14
+    LTEXT "Keep windows on screen and remember their positions separately for the monitor, TV and virtual display while CouchSwitch runs.", -1, 26, 30, 292, 27
+    CONTROL "Fit borderless full-screen windows to the new display", IDC_LAYOUT_FULL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 60, 308, 14
+    LTEXT "Only applies to windows that filled the previous screen. Turn this off if a game manages its own display size.", -1, 26, 78, 292, 26
+    LTEXT "Excluded applications (one executable name per line)", -1, 14, 110, 308, 13
+    EDITTEXT IDC_LAYOUT_IGNORE, 14, 125, 308, 42, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT "Example: MyGame.exe", -1, 14, 172, 300, 12
+    GROUPBOX "Xbox Game Bar", -1, 10, 187, 316, 70
+    CONTROL "Reload Game Bar after switching to a different display scale", IDC_LAYOUT_GAMEBAR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 199, 298, 13
+    LTEXT "Closes the idle interface so it reloads on next use. Skips recording and pinned widgets.", -1, 20, 215, 296, 23
+    PUSHBUTTON "Refresh now", IDC_GAMEBAR_REFRESH, 20, 236, 70, 15
+    LTEXT "", IDC_GAMEBAR_RESULT, 96, 238, 221, 13
+    DEFPUSHBUTTON "Save", IDOK, 188, 265, 64, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 258, 265, 64, 16
+END
+
+IDD_TV_SETTINGS DIALOGEX 0, 0, 330, 424
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "CouchSwitch TV and display"
 FONT 9, "Segoe UI"
@@ -58,24 +80,36 @@ BEGIN
     EDITTEXT IDC_TV_HDMI, 95, 93, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
     PUSHBUTTON "Test connection", IDC_TV_TEST, 232, 93, 78, 16
 
-    GROUPBOX "When the TV follows the PC", -1, 10, 122, 310, 132
+    GROUPBOX "When the TV follows the PC", -1, 10, 122, 310, 116
     CONTROL "Turn the TV off when the PC goes to sleep", IDC_TV_OFF_SLEEP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 136, 290, 13
     CONTROL "Turn the TV on and select the PC's input when the PC wakes", IDC_TV_ON_RESUME, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 152, 290, 13
     CONTROL "Only once a person is at the PC (not on Wake-on-LAN)", IDC_TV_WAKE_USER_ONLY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 32, 168, 278, 13
     CONTROL "Turn the TV on and select the PC's input when the PC starts", IDC_TV_ON_STARTUP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 184, 290, 13
     CONTROL "Turn the TV off when the PC shuts down", IDC_TV_OFF_SHUTDOWN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 200, 290, 13
     CONTROL "Only in Xbox Mode with the TV as the only display", IDC_TV_XBOX_ONLY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 216, 290, 13
-    CONTROL "While streaming: TV output and Xbox Mode, with the TV off", IDC_TV_STREAM_ON_TV, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 232, 290, 13
+    GROUPBOX "Game streaming", -1, 10, 242, 310, 56
+    CONTROL "Zako display, Xbox Mode and Steam Big Picture", IDC_STREAM_VIRTUAL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 254, 210, 13
+    CONTROL "HDR", IDC_STREAM_HDR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 254, 254, 54, 13
+    EDITTEXT IDC_STREAM_WIDTH, 20, 273, 32, 16, ES_NUMBER
+    LTEXT "x", -1, 56, 275, 8, 12
+    EDITTEXT IDC_STREAM_HEIGHT, 65, 273, 32, 16, ES_NUMBER
+    LTEXT "@", -1, 101, 275, 12, 12
+    EDITTEXT IDC_STREAM_HZ, 115, 273, 25, 16, ES_NUMBER
+    LTEXT "Hz", -1, 144, 275, 16, 12
+    PUSHBUTTON "Y700 Gen 3", IDC_STREAM_GEN3, 166, 273, 68, 16
+    PUSHBUTTON "Y700 Gen 5", IDC_STREAM_GEN5, 240, 273, 68, 16
 
-    LTEXT "The TV's monitor ID starts with:", -1, 14, 265, 130, 13
-    EDITTEXT IDC_TV_MONITOR_ID, 148, 262, 50, 16, ES_AUTOHSCROLL | ES_UPPERCASE
-    CONTROL "Lossless Scaling: the target frame rate follows the screen (restarts it)", IDC_LS_TARGET_FOLLOWS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 286, 302, 13
-    LTEXT "On the TV:", -1, 26, 307, 40, 13
-    EDITTEXT IDC_LS_TARGET_TV, 68, 304, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT "On the monitor:", -1, 112, 307, 56, 13
-    EDITTEXT IDC_LS_TARGET_MONITOR, 170, 304, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT "frames per second", -1, 206, 307, 100, 13
-    LTEXT "", IDC_TV_STATUS, 14, 332, 302, 22
-    DEFPUSHBUTTON "OK", IDOK, 186, 362, 64, 16
-    PUSHBUTTON "Cancel", IDCANCEL, 256, 362, 64, 16
+    LTEXT "The TV's monitor ID starts with:", -1, 14, 305, 130, 13
+    EDITTEXT IDC_TV_MONITOR_ID, 148, 302, 50, 16, ES_AUTOHSCROLL | ES_UPPERCASE
+    CONTROL "Lossless Scaling: match target FPS to display (restarts app)", IDC_LS_TARGET_FOLLOWS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 326, 302, 13
+    LTEXT "TV:", -1, 25, 347, 18, 13
+    EDITTEXT IDC_LS_TARGET_TV, 45, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT "Monitor:", -1, 91, 347, 38, 13
+    EDITTEXT IDC_LS_TARGET_MONITOR, 132, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT "Virtual display:", -1, 178, 347, 58, 13
+    EDITTEXT IDC_LS_TARGET_VIRTUAL, 239, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT "FPS", -1, 275, 347, 32, 13
+    LTEXT "", IDC_TV_STATUS, 14, 372, 302, 22
+    DEFPUSHBUTTON "OK", IDOK, 186, 402, 64, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 256, 402, 64, 16
 END

@@ -20,12 +20,14 @@ typedef struct _TV_CONFIG
 	DWORD OffOnShutdown;         // Turn it off when the PC shuts down.
 	DWORD OnlyInXboxTvMode;      // Only do the above in Xbox Mode with the TV as the only display.
 	DWORD WakeOnlyForUser;       // On wake, turn the TV on only once a person is there (not on Wake-on-LAN).
-	DWORD StreamOnTv;            // While streaming: Windows on the TV output, Xbox Mode, TV itself off.
+	DWORD StreamVirtual;         // Stored under the old TvStreamOnTv key for existing installations.
+	DWORD StreamWidth, StreamHeight, StreamHz, StreamHdr;
 	wchar_t MonitorId[16];       // How the TV shows up as a monitor: start of its model ID ("SNY").
 	// Not about the TV, but about which screen is in use. See FrameGen.h.
 	DWORD LsTargetFollowsScreen; // Lossless Scaling's target frame rate follows the screen.
-	DWORD LsTargetOnTv;          // Frames per second while the picture is on the TV...
-	DWORD LsTargetOnMonitor;     // ...and while it is on the monitor.
+	DWORD LsTargetOnTv;          // Target when the TV is the only output.
+	DWORD LsTargetOnMonitor;     // Desktop monitor target.
+	DWORD LsTargetOnVirtual;     // Independent of the virtual display's refresh rate.
 } TV_CONFIG;
 
 // Result codes of the blocking TV calls.
@@ -67,6 +69,9 @@ BOOL TvDiscover(wchar_t* Host, size_t HostCount, DWORD WaitMs);
 // Whole actions, with retries and logging. With StopIfStreaming the action gives up
 // as soon as a game stream starts (the stream guard then wants the TV off).
 BOOL TvTurnOn(const TV_CONFIG* Tv, DWORD TotalWaitMs, const wchar_t* Reason, BOOL StopIfStreaming);
+// Streaming restores the Windows path between power-on and HDMI selection.
+BOOL TvWakeUnless(const TV_CONFIG* Tv, DWORD TotalWaitMs, const wchar_t* Reason, BOOL (*Cancelled)(void));
+BOOL TvSelectPcUnless(const TV_CONFIG* Tv, const wchar_t* Reason, BOOL (*Cancelled)(void));
 BOOL TvTurnOff(const TV_CONFIG* Tv, DWORD TimeoutMs, const wchar_t* Reason);
 
 // Stream guard: while a game stream (Sunshine / Apollo) is running the TV stays off.
@@ -83,6 +88,8 @@ void TvStreamClear(void);
 #define TV_STREAM_HOST_CLIENT 2   // A client is connected.
 // FirstPort (may be NULL) receives the first of the host's three stream ports.
 int TvStreamHostState(USHORT* FirstPort);
+// Query and wait on the configured portable host in the current user session.
+HANDLE TvOpenStreamHost(const wchar_t* Exe);
 void TvStreamDescribe(wchar_t* Text, size_t TextCount);
 
 

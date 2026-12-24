@@ -2,7 +2,7 @@
 
 #pragma warning(disable:4820) // padding in structures
 
-#define VERSION L"2.0.0"
+#define VERSION L"2.1.0"
 #define APPNAME L"CouchSwitch"
 
 // What the app was called before it grew beyond pausing. Used once, to bring the old

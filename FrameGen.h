@@ -49,6 +49,8 @@ int FrameGenSendNow(void);
 // One line for the log: whether Lossless Scaling is installed, running and scaling, its
 // shortcut and the target frame rates of its profiles. Used by --framegen-check.
 void FrameGenDescribe(wchar_t* Text, size_t TextCount);
+// Return the LS settings window to the tray without affecting a scaling overlay.
+BOOL FrameGenTray(void);
 
 // ---- the target frame rate follows the screen ----------------------------------
 //
@@ -75,8 +77,7 @@ int FrameGenSetTarget(DWORD FramesPerSecond);
 // the path of the settings file.
 int FrameGenSetTargetElevated(const wchar_t* Arguments);
 
-// Called after the picture has moved to the TV or to the monitor. With the setting on
-// (Tv->LsTargetFollowsScreen), starts a detached copy of this program that sets the
-// target frame rate for that screen, so the caller does not wait for it. Returns at once
-// when nothing has to change.
-void FrameGenFollowScreen(const TV_CONFIG* Tv, BOOL OnTv);
+// The detached worker chooses the rate after any previous restart has finished.
+int FrameGenApplyScreenTarget(const TV_CONFIG* Tv);
+// When following is enabled, schedule a refresh without holding up a display switch.
+void FrameGenFollowScreen(const TV_CONFIG* Tv);

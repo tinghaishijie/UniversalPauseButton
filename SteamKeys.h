@@ -15,10 +15,17 @@ void SteamKeysEnable(BOOL Enabled);
 // Select-button feature is on.
 DWORD SteamKeysConnectedPads(void);
 
-// Big Picture that is opened while Windows is in Xbox Mode comes up smaller than the
-// screen. This starts a background thread that maximizes such a window while Xbox Mode
-// is on. Safe to call once; does nothing under the test hooks.
+// The stream hook can finish in a separate process. Let the resident
+// worker recheck Steam after the physical display and shell settle.
+#define WM_STEAM_RESTORED (WM_APP + 24)
+void SteamPictureRestored(BOOL Xbox);
+void SteamPictureSuspend(BOOL Sleeping);
+
+// Keep the foreground Big Picture window at the screen's physical bounds
+// in Xbox Mode. Safe to call once. Inactive under the test hooks.
 void SteamBigPictureFillStart(void);
+HWND SteamBigPictureWindow(void);
+BOOL SteamFitBigPicture(HWND Window);
 
 // One line for the log: which controllers are visible and how the window in front
 // (and Steam's own window) would be classified. Used by --steam-check.

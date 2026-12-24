@@ -28,6 +28,9 @@
 #include "SteamKeys.h"
 #include "BtWake.h"
 #include "EpicSteam.h"
+#include "Stream.h"
+#include "WindowLayout.h"
+#include "MonitorReturn.h"
 
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "userenv.lib")
@@ -78,6 +81,7 @@ enum
 typedef struct _TV_JOB
 {
 	int Kind;
+	LONG Wake;
 	TV_CONFIG Tv;           // Snapshot, so the worker never reads gConfig.
 } TV_JOB;
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
@@ -159,6 +163,20 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 {	
 	UNREFERENCED_PARAMETER(PrevInstance);
 	UNREFERENCED_PARAMETER(CmdShow);
+
+	// The TV integration test starts several processes. Redirect each one's
+	// HKCU before loading settings, so an interrupted test cannot leave mock
+	// settings, startup entries or widget registrations on the user's account.
+	if (GetEnvironmentVariableW(L"COUCHSWITCH_TV_TEST_REGISTRY", NULL, 0))
+	{
+		HKEY TestRoot;
+		if (!GetEnvironmentVariableW(L"COUCHSWITCH_FAKE_STREAM", NULL, 0) ||
+			!GetEnvironmentVariableW(L"COUCHSWITCH_DATA_DIR", NULL, 0) ||
+			RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\CouchSwitchTvTest", 0,
+				KEY_ALL_ACCESS, &TestRoot) != ERROR_SUCCESS) return(1);
+		// Keep this handle valid for the lifetime of the process.
+		if (RegOverridePredefKey(HKEY_CURRENT_USER, TestRoot) != ERROR_SUCCESS) return(1);
+	}
 
 	HMODULE NtDll = NULL;
 	MSG WndMsg = { 0 };
@@ -257,7 +275,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		}
 
 		gMainWindow = HWnd;
+		WindowLayoutInit();
 		TvPowerNoticeStart();
+		StreamWatchStart();
 
 		if (!SetTrayIconEnabled(gConfig.TrayIcon))
 		{
@@ -305,9 +325,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			TvLog(L"Could not hide the Xbox button from Steam (error %lu).", HideResult);
 		}
 	}
-	if (gConfig.XboxModeSkipRestartPrompt && !XboxModeRestartPromptSkipped())
+	if (gConfig.XboxModeSkipRestartPrompt)
 	{
-		// The setting is on but Windows has lost the saved answer: put it back. A failure is logged there.
+		// Fill in any missing entry answers, including those absent on older installations.
 		XboxModeSkipRestartPrompt(TRUE);
 	}
 	TvLog(L"%s %s started.", APPNAME, VERSION);
@@ -343,7 +363,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	NowTicks.HighPart = NowTime.dwHighDateTime;
 	BOOL JustBooted = NowTicks.QuadPart - TvSessionStartTime() < 5ULL * 60 * 1000 * 10000 ||
 		GetEnvironmentVariableW(L"COUCHSWITCH_TEST_BOOT", TestBoot, _countof(TestBoot)) == 1;
-	if (TvIsConfigured(&gConfig.Tv) && gConfig.Tv.OnAtStartup && JustBooted)
+	if (TvIsConfigured(&gConfig.Tv) && gConfig.Tv.OnAtStartup && JustBooted && !StreamPending())
 	{
 		StartTvJob(TV_JOB_ON_AFTER_BOOT);
 	}
@@ -514,7 +534,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		// The widget state file lives in the widget package's LocalState folder, which
 		// only exists once the widget is installed. If the widget is installed (or
 		// reinstalled) after we start, republish the file so the widget shows we're
-		// running instead of "Start" — but only when it's actually missing, so we don't
+		// running instead of "Start", but only when it's actually missing, so we don't
 		// write to disk on every recheck while idle.
 		if (gConfig.WidgetPause)
 		{
@@ -606,6 +626,7 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 		return;
 	}
 
+	WindowLayoutForeground(gMainWindow, Window);
 	if (gIsPaused)
 	{
 		return;
@@ -2169,6 +2190,9 @@ INT_PTR CALLBACK SettingsCallback(HWND Window, UINT Message, WPARAM WParam, LPAR
 		{
 			switch (LOWORD(WParam))
 			{
+				case IDC_WINDOW_LAYOUT:
+					WindowLayoutSettings(Window);
+					return(TRUE);
 				case IDC_TV_SETTINGS:
 					OpenTvSettings(Window);
 					return(TRUE);
@@ -2222,6 +2246,7 @@ void OpenSettings(void)
 
 LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARAM WParam, _In_ LPARAM LParam)
 {
+	static BOOL WaitingForDesk;
 	LRESULT Result = 0;
 
 	switch (Message)
@@ -2236,7 +2261,47 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		case WM_APP_CONTROLLER:
 			TvHandleControllerAfterWake((LONG)WParam);
 			break;
+		case WM_STEAM_RESTORED:
+			SteamPictureRestored(WParam != 0);
+			Result = 1;
+			break;
+		case WM_LAYOUT_BEFORE:
+			WaitingForDesk = FALSE;
+			MonitorReturnCancel();
+			WindowLayoutMessage(Window, Message, &gConfig.Tv);
+			break;
+		case WM_LAYOUT_AFTER:
+			WaitingForDesk = WParam && MonitorReturnStart(Window, &gConfig.Tv);
+			if (!WaitingForDesk) WindowLayoutMessage(Window, Message, &gConfig.Tv);
+			break;
+		case WM_DESK_SETTLED:
+			if (WaitingForDesk && MonitorReturnFinished(WParam))
+			{
+				WaitingForDesk = FALSE;
+				WindowLayoutMessage(Window, WM_LAYOUT_AFTER, &gConfig.Tv);
+				if (LParam) FrameGenFollowScreen(&gConfig.Tv);
+				UpdateWidgetState();
+			}
+			break;
+		case WM_SETTINGCHANGE:
+			if (WParam == SPI_SETWORKAREA)
+				WindowLayoutMessage(Window, WM_SETTINGCHANGE, &gConfig.Tv);
+			Result = DefWindowProcW(Window, Message, WParam, LParam);
+			break;
+		case WM_TIMER:
+			if (WParam == GAMEBAR_LAYOUT_TIMER || WParam == LAYOUT_WAKE_TIMER)
+				WindowLayoutMessage(Window, (UINT)WParam, &gConfig.Tv);
+			else if (Message == WM_TIMER && WParam == LAYOUT_FOCUS_TIMER)
+			{
+				KillTimer(Window, LAYOUT_FOCUS_TIMER);
+				WindowLayoutForeground(NULL, GetForegroundWindow());
+			}
+			else if (Message != WM_TIMER || WParam == LAYOUT_TIMER)
+				WindowLayoutMessage(Window, Message, &gConfig.Tv);
+			else Result = DefWindowProcW(Window, Message, WParam, LParam);
+			break;
 		case WM_DISPLAYCHANGE:
+			WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			// The set of screens changed, so the widget's "Switch to ..." label may be stale.
 			UpdateWidgetState();
 			Result = DefWindowProcW(Window, Message, WParam, LParam);
@@ -2329,6 +2394,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 					// goes down, and Windows leaves very little time. Freezing the game
 					// needs no network.
 					TvHandleSuspend(FALSE);
+					WindowLayoutPower(Window, FALSE);
 					HandleSystemSuspend();
 					break;
 				}
@@ -2338,6 +2404,14 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 					// System has resumed from a low-power state.
 					HandleSystemResume();
 					TvHandleResume(WParam == PBT_APMRESUMESUSPEND);
+					if (WParam == PBT_APMRESUMEAUTOMATIC) WindowLayoutPower(Window, TRUE);
+					// Suspend cancelled the monitor check. Release the pending
+					// layout after wake instead of waiting for its watchdog.
+					if (WaitingForDesk)
+					{
+						WaitingForDesk = FALSE;
+						WindowLayoutMessage(Window, WM_LAYOUT_AFTER, &gConfig.Tv);
+					}
 					break;
 				}
 				default:
@@ -2436,13 +2510,17 @@ static DWORD WINAPI TvJobThread(LPVOID Parameter)
 		}
 		// fall through
 		case TV_JOB_ON_AFTER_WAKE:
+			if (Job->Wake != gWakeCount) break;
+			if (Job->Kind == TV_JOB_ON_AFTER_WAKE && Job->Tv.WakeOnlyForUser)
+				StreamWaitForLaunch();
+			if (Job->Wake != gWakeCount) break;
 			if (StreamKeepsTvOff())
 			{
 				wchar_t Stream[200];
 				TvStreamDescribe(Stream, _countof(Stream));
 				TvLog(L"A game stream is running; leaving the TV off (%s).", Stream);
 			}
-			else
+			else if (Job->Wake == gWakeCount)
 			{
 				TvTurnOn(&Job->Tv, 45000, Job->Kind == TV_JOB_ON_AFTER_BOOT ? L"PC start" : L"PC wake", TRUE);
 			}
@@ -2476,6 +2554,7 @@ void StartTvJob(int Kind)
 		return;
 	}
 	Job->Kind = Kind;
+	Job->Wake = gWakeCount;
 	Job->Tv = gConfig.Tv;
 	HANDLE Thread = CreateThread(NULL, 0, TvJobThread, Job, 0, NULL);
 	if (Thread == NULL)
@@ -2732,6 +2811,8 @@ void TvHandleSuspend(BOOL Direct)
 		return;
 	}
 	gSleepHandled = TRUE;
+	SteamPictureSuspend(TRUE);
+	MonitorReturnCancel();
 	ZeroMemory(&gSleepReport, sizeof(gSleepReport));
 	gSleepReport.Direct = Direct;
 	gSleepReport.Time = NoticeTime;
@@ -2741,11 +2822,19 @@ void TvHandleSuspend(BOOL Direct)
 	gTvResumeHandled = FALSE;
 	InterlockedIncrement(&gWakeCount);   // Stops a watcher left over from the last wake.
 	gControllerWatched = FALSE;
-	// The start hook's flag only covers the stream it started, and that ends with the
-	// sleep. A client that reconnects after the wake is seen at the streaming host.
+	// Never let stream cleanup power on the TV. A later user wake is a
+	// separate event, governed by the screen in use before streaming.
+	BOOL StreamWakeTv = FALSE;
+	BOOL StreamSleep = StreamSuspend(&Tv, &StreamWakeTv);
 	TvStreamClear();
-	gTvFollowsPc = TvAutomationAllowed(&Tv);
-	if (!gTvFollowsPc)
+	gTvFollowsPc = StreamSleep ? StreamWakeTv : TvAutomationAllowed(&Tv);
+	if (StreamSleep)
+	{
+		TvLog(L"PC sleep during stream: TV left alone. Wake policy from original display: %s.",
+			!gTvFollowsPc || !Tv.OnOnResume ? L"leave TV off" :
+			Tv.WakeOnlyForUser ? L"wait for a user wake" : L"turn TV on at resume");
+	}
+	else if (!gTvFollowsPc)
 	{
 		if (TvIsConfigured(&Tv))
 		{
@@ -2857,6 +2946,11 @@ void TvHandleResume(BOOL ByUser)
 {
 	// A sleep notice that is still being dealt with goes first: see gPowerLock.
 	AcquireSRWLockExclusive(&gPowerLock);
+	if (gSleepHandled)
+	{
+		StreamResume();
+		SteamPictureSuspend(FALSE);
+	}
 	gSleepHandled = FALSE;
 	LogSleepReport();
 	TvResume(ByUser);
@@ -2890,12 +2984,15 @@ static void TvResume(BOOL ByUser)
 	gTvResumeHandled = TRUE;
 	if (gTvFollowsPc && gConfig.Tv.OnOnResume)
 	{
+		TvLog(L"PC wake: %s, checking for streams before turning on the TV.",
+			ByUser ? L"user present" : L"automatic resume");
 		StartTvJob(TV_JOB_ON_AFTER_WAKE);
 	}
 }
 
 void TvHandleShutdown(void)
 {
+	StreamSuspend(NULL, NULL);
 	if (!TvIsConfigured(&gConfig.Tv) || !gConfig.Tv.OffOnShutdown)
 	{
 		return;
@@ -2914,88 +3011,6 @@ void TvHandleShutdown(void)
 	TvTurnOff(&gConfig.Tv, 1500, L"PC shutdown");
 }
 
-// Starts a second copy of this program, fully detached, with the given argument.
-static void SpawnSelf(const wchar_t* Argument)
-{
-	wchar_t ExePath[MAX_PATH];
-	wchar_t CommandLine[MAX_PATH + 64];
-	STARTUPINFOW Startup = { sizeof(Startup) };
-	PROCESS_INFORMATION Process = { 0 };
-
-	DWORD Length = GetModuleFileNameW(NULL, ExePath, _countof(ExePath));
-	if (Length == 0 || Length >= _countof(ExePath) ||
-		swprintf_s(CommandLine, _countof(CommandLine), L"\"%s\" %s", ExePath, Argument) < 0)
-	{
-		return;
-	}
-	if (CreateProcessW(ExePath, CommandLine, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &Startup, &Process))
-	{
-		CloseHandle(Process.hThread);
-		CloseHandle(Process.hProcess);
-	}
-}
-
-// Stream hook, run by Sunshine / Apollo when a stream starts.
-//
-// With "stream on the TV output" (the default) the stream gets the console setup
-// without anyone needing to be in the room: Windows shows on the TV output only and
-// enters Xbox Mode, while the TV itself stays off. A TV in standby still counts as a
-// connected display, so it does not have to be turned on for this. Nothing is undone
-// when the stream ends: the PC simply stays in that setup, with the TV off.
-//
-// Without that option the hook only turns the TV off, and only where the TV follows
-// the PC anyway.
-//
-// Either way the TV is only ever turned off if it is showing this PC: someone may be
-// watching something else on it.
-static int StreamStart(void)
-{
-	const TV_CONFIG* Tv = &gConfig.Tv;
-	wchar_t State[320];
-	BOOL WasTvOnly = DisplayTvIsOnly(Tv);
-	DisplayDescribe(Tv, State, _countof(State));
-
-	// From here on nothing may turn the TV on.
-	TvStreamSet();
-
-	if (Tv->StreamOnTv)
-	{
-		BOOL Switched = FALSE;
-		if (!WasTvOnly)
-		{
-			LONG Result = DisplayTargetConnected(Tv, TRUE) ? DisplaySwitch(Tv, TRUE, FALSE) : ERROR_NOT_FOUND;
-			if (Result == ERROR_SUCCESS)
-			{
-				Switched = TRUE;
-				Sleep(1500);   // let the new display mode settle before the shell changes
-			}
-			else
-			{
-				TvLog(L"Stream started: could not move the picture to the TV output (error %ld); staying as is (%s).", Result, State);
-			}
-		}
-		if (WasTvOnly || Switched)
-		{
-			XboxModeSet(TRUE, 10000);
-			TvLog(L"Stream started: picture on the TV output, Xbox Mode, TV off. Before: %s.", State);
-			FrameGenFollowScreen(Tv, TRUE);
-		}
-	}
-	else if (!TvAutomationAllowed(Tv) && !(TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) && TvIsShowingPc(Tv)))
-	{
-		TvLog(L"Stream started: leaving the TV alone (%s).", State);
-		return(0);
-	}
-
-	if (TvIsShowingPc(Tv))
-	{
-		TvTurnOff(Tv, 3000, L"stream started");
-	}
-	// Check once more a little later, in case the TV was just starting up.
-	SpawnSelf(L"--stream-recheck");
-	return(0);
-}
-
 // Returns TRUE (and sets ExitCode) when CmdLine is a one-shot command, which has then
 // been carried out. Returns FALSE for a normal start.
 BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
@@ -3003,9 +3018,9 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	enum
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
-		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_STEAM_CHECK,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
-		CMD_FRAMEGEN_CHECK, CMD_FRAMEGEN_TOGGLE, CMD_FRAMEGEN_TARGET, CMD_FRAMEGEN_TARGET_ELEVATED,
+		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_GAMEBAR_CHECK, CMD_WINDOWS_CHECK, CMD_STEAM_CHECK, CMD_STEAM_FIT,
+		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_DESKTOP, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
+		CMD_FRAMEGEN_CHECK, CMD_FRAMEGEN_TRAY, CMD_FRAMEGEN_TOGGLE, CMD_FRAMEGEN_TARGET, CMD_FRAMEGEN_TARGET_ELEVATED,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
 		CMD_EPIC_LAUNCH, CMD_EPIC_SYNC, CMD_EPIC_REMOVE, CMD_EPIC_CHECK, CMD_EPIC_WATCH
 	};
@@ -3020,14 +3035,19 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--switch-tv", CMD_SWITCH_TV },
 		{ L"--switch-monitor", CMD_SWITCH_MONITOR },
 		{ L"--display-check", CMD_DISPLAY_CHECK },
+		{ L"--windows-check", CMD_WINDOWS_CHECK },
+		{ L"--gamebar-check", CMD_GAMEBAR_CHECK },
 		{ L"--steam-check", CMD_STEAM_CHECK },
+		{ L"--steam-fit", CMD_STEAM_FIT },
 		{ L"--stream-start", CMD_STREAM_START },
+		{ L"--stream-desktop", CMD_STREAM_DESKTOP },
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
 		{ L"--stream-check", CMD_STREAM_CHECK },
 		{ L"--cursor-check", CMD_CURSOR_CHECK },
 		{ L"--sleep-check", CMD_SLEEP_CHECK },
 		{ L"--framegen-check", CMD_FRAMEGEN_CHECK },
+		{ L"--framegen-tray", CMD_FRAMEGEN_TRAY },
 		{ L"--framegen-toggle", CMD_FRAMEGEN_TOGGLE },
 		{ L"--framegen-target", CMD_FRAMEGEN_TARGET },
 		{ L"--framegen-target-elevated", CMD_FRAMEGEN_TARGET_ELEVATED },
@@ -3125,6 +3145,9 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 				Command == CMD_SWITCH_TV ? DISPLAY_TARGET_TV :
 				Command == CMD_SWITCH_MONITOR ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_TOGGLE) ? 0 : 1;
 			break;
+		case CMD_STEAM_FIT:
+			*ExitCode = SteamFitBigPicture(SteamBigPictureWindow()) ? 0 : 1;
+			break;
 		case CMD_STEAM_CHECK:
 		{
 			// Read-only: what the Select-button feature can see right now.
@@ -3134,6 +3157,14 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			*ExitCode = 0;
 			break;
 		}
+		case CMD_GAMEBAR_CHECK:
+			GameBarLayoutCheck();
+			*ExitCode = 0;
+			break;
+		case CMD_WINDOWS_CHECK:
+			WindowLayoutCheck();
+			*ExitCode = 0;
+			break;
 		case CMD_DISPLAY_CHECK:
 		{
 			// Dry run: asks Windows whether each switch would be accepted, changes nothing.
@@ -3151,20 +3182,17 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			break;
 		}
 		case CMD_STREAM_START:
-			*ExitCode = StreamStart();
+			*ExitCode = StreamStart(Tv);
+			break;
+		case CMD_STREAM_DESKTOP:
+			*ExitCode = StreamDesktop();
 			break;
 		case CMD_STREAM_END:
-			TvStreamClear();
-			TvLog(L"Stream ended.");
-			*ExitCode = 0;
+			*ExitCode = StreamEnd(Tv);
 			break;
 		case CMD_STREAM_RECHECK:
-			Sleep(10000);
 			*ExitCode = 0;
-			if (TvStreamIsActive() && TvIsShowingPc(Tv))
-			{
-				TvTurnOff(Tv, 3000, L"stream started, second check");
-			}
+			StreamRecheck(Tv, _wcstoui64(Argument, NULL, 10));
 			break;
 		case CMD_STREAM_CHECK:
 		{
@@ -3195,20 +3223,38 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			*ExitCode = (FrameGenState() == FRAMEGEN_OFF || FrameGenState() == FRAMEGEN_ON) ? 0 : 1;
 			break;
 		}
+		case CMD_FRAMEGEN_TRAY:
+			*ExitCode = FrameGenTray() ? 0 : 1;
+			break;
 		case CMD_FRAMEGEN_TOGGLE:
 			// Presses Lossless Scaling's shortcut now, for whatever is in front.
 			*ExitCode = FrameGenSendNow() == FRAMEGEN_SENT ? 0 : 1;
 			break;
 		case CMD_FRAMEGEN_TARGET:
 		{
-			// Sets Lossless Scaling's target frame rate, whatever the setting says: "tv" or
-			// "monitor" for the rate set for that screen, or a number of frames per second.
+			// Windows PowerShell Start-Process appends a space to named arguments.
+			wchar_t Value[32];
+			if (wcslen(Argument) >= _countof(Value))
+			{
+				*ExitCode = FRAMEGEN_TARGET_FAILED;
+				break;
+			}
+			wcscpy_s(Value, _countof(Value), Argument);
+			StrTrimW(Value, L" \t");
+			Argument = Value;
+			if (_wcsicmp(Argument, L"follow") == 0)
+			{
+				*ExitCode = FrameGenApplyScreenTarget(Tv);
+				break;
+			}
+			// Sets Lossless Scaling's target frame rate, by display name or explicit FPS.
 			// Restarts Lossless Scaling when that is needed for it to take the rate up.
 			u32 Rate = _wcsicmp(Argument, L"tv") == 0 ? Tv->LsTargetOnTv :
-				_wcsicmp(Argument, L"monitor") == 0 ? Tv->LsTargetOnMonitor : wcstoul(Argument, NULL, 10);
+				_wcsicmp(Argument, L"monitor") == 0 ? Tv->LsTargetOnMonitor :
+				_wcsicmp(Argument, L"virtual") == 0 ? Tv->LsTargetOnVirtual : wcstoul(Argument, NULL, 10);
 			if (Rate < 10 || Rate > 1000)
 			{
-				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor or a number from 10 to 1000.", Argument);
+				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor, virtual or a number from 10 to 1000.", Argument);
 				*ExitCode = FRAMEGEN_TARGET_FAILED;
 				break;
 			}
@@ -3324,7 +3370,8 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 		{ IDC_TV_OFF_SHUTDOWN, offsetof(TV_CONFIG, OffOnShutdown) },
 		{ IDC_TV_XBOX_ONLY, offsetof(TV_CONFIG, OnlyInXboxTvMode) },
 		{ IDC_TV_WAKE_USER_ONLY, offsetof(TV_CONFIG, WakeOnlyForUser) },
-		{ IDC_TV_STREAM_ON_TV, offsetof(TV_CONFIG, StreamOnTv) },
+		{ IDC_STREAM_VIRTUAL, offsetof(TV_CONFIG, StreamVirtual) },
+		{ IDC_STREAM_HDR, offsetof(TV_CONFIG, StreamHdr) },
 		{ IDC_LS_TARGET_FOLLOWS, offsetof(TV_CONFIG, LsTargetFollowsScreen) },
 	};
 	wchar_t Key[128];
@@ -3344,9 +3391,13 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 	{
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
-	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
+	if (!ReadSettingsNumber(Window, IDC_STREAM_WIDTH, 640, 8192, &Tv->StreamWidth) ||
+		!ReadSettingsNumber(Window, IDC_STREAM_HEIGHT, 480, 8192, &Tv->StreamHeight) ||
+		!ReadSettingsNumber(Window, IDC_STREAM_HZ, 24, 480, &Tv->StreamHz) ||
+		!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
 		!ReadSettingsNumber(Window, IDC_LS_TARGET_TV, 10, 1000, &Tv->LsTargetOnTv) ||
-		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor))
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor) ||
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_VIRTUAL, 10, 1000, &Tv->LsTargetOnVirtual))
 	{
 		return(FALSE);
 	}
@@ -3427,7 +3478,7 @@ static void SaveTvSettings(HWND Window, const TV_CONFIG* Tv)
 	gConfig.Tv = *Tv;
 	UpdateWidgetState();
 	TvLog(L"TV settings saved.");
-	FrameGenFollowScreen(&gConfig.Tv, DisplayTvIsOnly(&gConfig.Tv));
+	FrameGenFollowScreen(&gConfig.Tv);
 	EndDialog(Window, IDOK);
 }
 
@@ -3547,12 +3598,18 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 			CheckDlgButton(Window, IDC_TV_OFF_SHUTDOWN, Tv->OffOnShutdown ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_XBOX_ONLY, Tv->OnlyInXboxTvMode ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_WAKE_USER_ONLY, Tv->WakeOnlyForUser ? BST_CHECKED : BST_UNCHECKED);
-			CheckDlgButton(Window, IDC_TV_STREAM_ON_TV, Tv->StreamOnTv ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_STREAM_VIRTUAL, Tv->StreamVirtual ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_STREAM_HDR, Tv->StreamHdr ? BST_CHECKED : BST_UNCHECKED);
+			SetDlgItemInt(Window, IDC_STREAM_WIDTH, Tv->StreamWidth, FALSE);
+			SetDlgItemInt(Window, IDC_STREAM_HEIGHT, Tv->StreamHeight, FALSE);
+			SetDlgItemInt(Window, IDC_STREAM_HZ, Tv->StreamHz, FALSE);
 			CheckDlgButton(Window, IDC_LS_TARGET_FOLLOWS, Tv->LsTargetFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
 			SetDlgItemInt(Window, IDC_LS_TARGET_TV, Tv->LsTargetOnTv, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_TV, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemInt(Window, IDC_LS_TARGET_MONITOR, Tv->LsTargetOnMonitor, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_MONITOR, EM_SETLIMITTEXT, 4, 0);
+			SetDlgItemInt(Window, IDC_LS_TARGET_VIRTUAL, Tv->LsTargetOnVirtual, FALSE);
+			SendDlgItemMessageW(Window, IDC_LS_TARGET_VIRTUAL, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host);
 			SendDlgItemMessageW(Window, IDC_TV_HOST, EM_SETLIMITTEXT, _countof(Tv->Host) - 1, 0);
 			SendDlgItemMessageW(Window, IDC_TV_PSK, EM_SETLIMITTEXT, 100, 0);
@@ -3571,6 +3628,13 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 		{
 			switch (LOWORD(WParam))
 			{
+				case IDC_STREAM_GEN3:
+				case IDC_STREAM_GEN5:
+					SetDlgItemInt(Window, IDC_STREAM_WIDTH, LOWORD(WParam) == IDC_STREAM_GEN3 ? 2560 : 3040, FALSE);
+					SetDlgItemInt(Window, IDC_STREAM_HEIGHT, LOWORD(WParam) == IDC_STREAM_GEN3 ? 1600 : 1904, FALSE);
+					SetDlgItemInt(Window, IDC_STREAM_HZ, 165, FALSE);
+					CheckDlgButton(Window, IDC_STREAM_HDR, BST_CHECKED);
+					return(TRUE);
 				case IDC_TV_FIND:
 				case IDC_TV_TEST:
 				case IDOK:
