@@ -172,6 +172,25 @@ static int StreamHostProcesses(DWORD* Ids, int Maximum)
 	return(Count);
 }
 
+HANDLE TvOpenStreamHost(const wchar_t* Exe)
+{
+	DWORD Ids[8], Session;
+	if (!Exe[0] || !ProcessIdToSessionId(GetCurrentProcessId(), &Session) || !Session) return(NULL);
+	int Count = StreamHostProcesses(Ids, _countof(Ids));
+	for (int i = 0; i < Count; i++)
+	{
+		DWORD Other;
+		if (!ProcessIdToSessionId(Ids[i], &Other) || Other != Session) continue;
+		HANDLE Process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Ids[i]);
+		if (!Process) continue;
+		wchar_t Path[MAX_PATH];
+		DWORD Length = _countof(Path);
+		if (QueryFullProcessImageNameW(Process, 0, Path, &Length) && !_wcsicmp(Path, Exe)) return(Process);
+		CloseHandle(Process);
+	}
+	return(NULL);
+}
+
 // The system's list of open UDP ports with their owning processes, for IPv4 or IPv6.
 static void* UdpPortTable(ULONG Family)
 {
@@ -225,6 +244,9 @@ int TvStreamHostState(USHORT* FirstPort)
 	}
 	if (FakeStreamPath(Fake, _countof(Fake)))
 	{
+		wchar_t Stopped[MAX_PATH];
+		if (swprintf_s(Stopped, _countof(Stopped), L"%s.stopped", Fake) > 0 &&
+			GetFileAttributesW(Stopped) != INVALID_FILE_ATTRIBUTES) return(TV_STREAM_HOST_NONE);
 		return(GetFileAttributesW(Fake) != INVALID_FILE_ATTRIBUTES ? TV_STREAM_HOST_CLIENT : TV_STREAM_HOST_IDLE);
 	}
 
@@ -398,10 +420,15 @@ void TvDefaults(TV_CONFIG* Tv)
 	Tv->OffOnShutdown = 0;
 	Tv->OnlyInXboxTvMode = 1;
 	Tv->WakeOnlyForUser = 1;
-	Tv->StreamOnTv = 1;
+	Tv->StreamVirtual = 1;
+	Tv->StreamWidth = 2560;
+	Tv->StreamHeight = 1600;
+	Tv->StreamHz = 165;
+	Tv->StreamHdr = 1;
 	wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	Tv->LsTargetOnTv = 60;
 	Tv->LsTargetOnMonitor = 144;
+	Tv->LsTargetOnVirtual = 165;
 }
 
 static void LoadDword(HKEY Key, const wchar_t* Name, DWORD Minimum, DWORD Maximum, DWORD* Value)
@@ -445,7 +472,11 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 	LoadDword(Key, L"TvOffOnShutdown", 0, 1, &Tv->OffOnShutdown);
 	LoadDword(Key, L"TvOnlyInXboxTvMode", 0, 1, &Tv->OnlyInXboxTvMode);
 	LoadDword(Key, L"TvWakeOnlyForUser", 0, 1, &Tv->WakeOnlyForUser);
-	LoadDword(Key, L"TvStreamOnTv", 0, 1, &Tv->StreamOnTv);
+	LoadDword(Key, L"TvStreamOnTv", 0, 1, &Tv->StreamVirtual);
+	LoadDword(Key, L"StreamWidth", 640, 8192, &Tv->StreamWidth);
+	LoadDword(Key, L"StreamHeight", 480, 8192, &Tv->StreamHeight);
+	LoadDword(Key, L"StreamHz", 24, 480, &Tv->StreamHz);
+	LoadDword(Key, L"StreamHdr", 0, 1, &Tv->StreamHdr);
 	LoadText(Key, L"TvMonitorId", Tv->MonitorId, _countof(Tv->MonitorId));
 	if (Tv->MonitorId[0] == L'\0')
 	{
@@ -454,6 +485,7 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 	LoadDword(Key, L"LsTargetFollowsScreen", 0, 1, &Tv->LsTargetFollowsScreen);
 	LoadDword(Key, L"LsTargetOnTv", 10, 1000, &Tv->LsTargetOnTv);
 	LoadDword(Key, L"LsTargetOnMonitor", 10, 1000, &Tv->LsTargetOnMonitor);
+	LoadDword(Key, L"LsTargetOnVirtual", 10, 1000, &Tv->LsTargetOnVirtual);
 	return(ERROR_SUCCESS);
 }
 
@@ -468,10 +500,15 @@ DWORD TvSaveConfig(HKEY Key, const TV_CONFIG* Tv)
 		{ L"TvOffOnShutdown", Tv->OffOnShutdown },
 		{ L"TvOnlyInXboxTvMode", Tv->OnlyInXboxTvMode },
 		{ L"TvWakeOnlyForUser", Tv->WakeOnlyForUser },
-		{ L"TvStreamOnTv", Tv->StreamOnTv },
+		{ L"TvStreamOnTv", Tv->StreamVirtual },
+		{ L"StreamWidth", Tv->StreamWidth },
+		{ L"StreamHeight", Tv->StreamHeight },
+		{ L"StreamHz", Tv->StreamHz },
+		{ L"StreamHdr", Tv->StreamHdr },
 		{ L"LsTargetFollowsScreen", Tv->LsTargetFollowsScreen },
 		{ L"LsTargetOnTv", Tv->LsTargetOnTv },
 		{ L"LsTargetOnMonitor", Tv->LsTargetOnMonitor },
+		{ L"LsTargetOnVirtual", Tv->LsTargetOnVirtual },
 	};
 	struct { const wchar_t* Name; const wchar_t* Value; } Texts[] = {
 		{ L"TvHost", Tv->Host },
@@ -1254,59 +1291,73 @@ BOOL TvTurnOff(const TV_CONFIG* Tv, DWORD TimeoutMs, const wchar_t* Reason)
 	return(TRUE);
 }
 
-// Turns the TV on and selects this PC's HDMI input. Keeps retrying for TotalWaitMs,
-// because right after the PC resumes its network is usually not up yet.
+// Some BRAVIA models accept the command before they are actually awake.
+// Keep each attempt bounded, and stop on an authentication error or suspend.
+BOOL TvWakeUnless(const TV_CONFIG* Tv, DWORD TotalWaitMs, const wchar_t* Reason, BOOL (*Cancelled)(void))
+{
+	if (!TvIsConfigured(Tv)) return(FALSE);
+	ULONGLONG Deadline = GetTickCount64() + TotalWaitMs;
+	int Result = TV_ERR_NETWORK;
+	do
+	{
+		if (Cancelled && Cancelled()) return(FALSE);
+		TvSendWol(Tv->Mac);
+		if (Cancelled && Cancelled()) return(FALSE);
+		Result = TvSetPower(Tv, TRUE, 2000);
+		if (Result == TV_OK)
+		{
+			BOOL On = FALSE;
+			if (Cancelled && Cancelled()) return(FALSE);
+			Result = GetPowerWithin(Tv, &On, 1200);
+			if (Result == TV_OK && On)
+			{
+				TvLog(L"TV turned on (%s).", Reason);
+				return(TRUE);
+			}
+			if (Result == TV_OK) Result = TV_ERR_OFF;
+		}
+		if (Result == TV_ERR_AUTH || GetTickCount64() >= Deadline) break;
+		Sleep(1000);
+	} while (GetTickCount64() < Deadline);
+	TvLog(L"TV on failed (%s): %s.", Reason, TvDescribeError(Result));
+	return(FALSE);
+}
+
+// A successful setPlayContent response does not guarantee the TV changed inputs.
+// Give the panel time to switch before repeating a command.
+BOOL TvSelectPcUnless(const TV_CONFIG* Tv, const wchar_t* Reason, BOOL (*Cancelled)(void))
+{
+	ULONGLONG Deadline = GetTickCount64() + 8000;
+	int Result = TV_ERR_NETWORK;
+	for (int Attempt = 0; Attempt < 5 && GetTickCount64() < Deadline; Attempt++)
+	{
+		if (Cancelled && Cancelled()) return(FALSE);
+		Result = TvSetInput(Tv);
+		if (Result == TV_ERR_AUTH) break;
+		if (Result == TV_OK)
+		{
+			for (int Check = 0; Check < 2; Check++)
+			{
+				if (Check) Sleep(400);
+				if (Cancelled && Cancelled()) return(FALSE);
+				if (TvIsShowingPcWithin(Tv, 750))
+				{
+					TvLog(L"TV switched to HDMI %lu.", Tv->HdmiPort);
+					return(TRUE);
+				}
+			}
+		}
+		if (Attempt < 4 && GetTickCount64() < Deadline) Sleep(750);
+	}
+	TvLog(L"Could not confirm HDMI %lu (%s): %s.", Tv->HdmiPort, Reason,
+		Result == TV_OK ? L"TV accepted the command but did not confirm the PC input" : TvDescribeError(Result));
+	return(FALSE);
+}
+
 BOOL TvTurnOn(const TV_CONFIG* Tv, DWORD TotalWaitMs, const wchar_t* Reason, BOOL StopIfStreaming)
 {
-	if (!TvIsConfigured(Tv))
-	{
-		return(FALSE);
-	}
-
-	ULONGLONG Deadline = GetTickCount64() + TotalWaitMs;
-	int Result;
-	for (;;)
-	{
-		if (StopIfStreaming && TvStreamIsActive())
-		{
-			TvLog(L"TV on cancelled (%s).", Reason);
-			return(FALSE);
-		}
-		TvSendWol(Tv->Mac);
-		Result = TvSetPower(Tv, TRUE, 2500);
-		if (Result == TV_OK)
-		{
-			break;
-		}
-		if (Result == TV_ERR_AUTH || GetTickCount64() >= Deadline)
-		{
-			TvLog(L"TV on failed (%s): %s.", Reason, TvDescribeError(Result));
-			return(FALSE);
-		}
-		Sleep(1500);
-	}
-	TvLog(L"TV turned on (%s).", Reason);
-
-	// Right after power-on the TV often answers "display is turned off" for a moment.
-	for (int Attempt = 0; Attempt < 8; Attempt++)
-	{
-		if (StopIfStreaming && TvStreamIsActive())
-		{
-			return(TRUE);
-		}
-		Result = TvSetInput(Tv);
-		if (Result == TV_OK)
-		{
-			TvLog(L"TV switched to HDMI %lu.", Tv->HdmiPort);
-			return(TRUE);
-		}
-		if (Attempt < 7)
-		{
-			Sleep(1500);
-		}
-	}
-	TvLog(L"Could not switch the TV to HDMI %lu: %s.", Tv->HdmiPort, TvDescribeError(Result));
-	return(TRUE);
+	BOOL (*Cancelled)(void) = StopIfStreaming ? TvStreamIsActive : NULL;
+	return(TvWakeUnless(Tv, TotalWaitMs, Reason, Cancelled) && TvSelectPcUnless(Tv, Reason, Cancelled));
 }
 
 // ---- import from the earlier standalone tool ---------------------------------

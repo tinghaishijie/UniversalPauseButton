@@ -186,10 +186,10 @@ function Read-Mapping {
     $key.Dispose()
     return $value
 }
-function Read-RestartAnswer {
+function Read-RestartAnswer([string]$Suffix = '') {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($dialogPath)
     if (-not $key) { return $null }
-    $value = $key.GetValue('EnterGamingPostureConfirmation')
+    $value = $key.GetValue('EnterGamingPostureConfirmation' + $Suffix)
     $key.Dispose()
     return $value
 }
@@ -323,10 +323,14 @@ try {
     Set-Check 233 $true
     Apply
     Assert ((Read-RestartAnswer) -eq 2) 'The answer "enter without restarting" was not stored'
+    Assert ((Read-RestartAnswer '_Config') -eq 2) 'Desktop startup entry prompt was missed'
+    Assert ((Read-RestartAnswer '_NoReboot') -eq 2) 'No-reboot entry prompt was missed'
     Assert ((Read-Config).XboxModeSkipRestartPrompt -eq 1) 'Restart prompt setting was not saved'
     Set-Check 233 $false
     Apply
     Assert ($null -eq (Read-RestartAnswer)) 'The stored answer was not removed'
+    Assert ($null -eq (Read-RestartAnswer '_Config')) 'Desktop startup answer stayed on'
+    Assert ($null -eq (Read-RestartAnswer '_NoReboot')) 'No-reboot answer stayed on'
     Assert ((Read-Config).XboxModeSkipRestartPrompt -eq 0) 'Restart prompt setting stayed on'
     Write-Output 'PASS: restart prompt answer stored, removed, and another answer left alone'
 
@@ -394,6 +398,7 @@ try {
     $app = Start-Process $Executable -ArgumentList '--settings' -PassThru
     $dialog = Wait-Window 'CouchSwitch Settings'
     Assert ([SettingsTestWindow]::Send((Control 233), 240, 0, 0) -eq 1) 'An answer stored in Windows did not show the restart prompt setting as on'
+    Assert ((Read-RestartAnswer '_Config') -eq 2 -and (Read-RestartAnswer '_NoReboot') -eq 2) 'Legacy answer was not upgraded'
     Assert ((Read-XboxStartup) -eq 0) 'Starting the app undid a switch-off made in the Xbox Mode startup list'
     Set-Check 211 $false
     Assert ([SettingsTestWindow]::Send((Control 210), 240, 0, 0) -eq 0) 'Auto-pause did not survive restart'

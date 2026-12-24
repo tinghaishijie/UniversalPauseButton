@@ -15,6 +15,8 @@ $listener.Start()
 $tv = @{
     power = $false; hdmi = 0; volume = 10; mute = $false
     psk = $Psk                  # '' = no key required
+    ignorePower = 0             # acknowledge power-on without changing state
+    ignoreInput = 0             # acknowledge input changes without applying them
     failNext = 0                # answer this many requests with HTTP 503 first
     delayNext = 0               # milliseconds before answering the next TV request
     volumeUnsupported = $false  # refuse the REST volume calls, as with a soundbar
@@ -50,6 +52,8 @@ while ($listener.IsListening) {
                     'power' { $tv.power = $q[$name] -eq '1' }
                     'hdmi' { $tv.hdmi = [int]$q[$name] }
                     'psk' { $tv.psk = $q[$name] }
+                    'ignorePower' { $tv.ignorePower = [int]$q[$name] }
+                    'ignoreInput' { $tv.ignoreInput = [int]$q[$name] }
                     'failNext' { $tv.failNext = [int]$q[$name] }
                     'delayNext' { $tv.delayNext = [int]$q[$name] }
                     'volumeUnsupported' { $tv.volumeUnsupported = $q[$name] -eq '1' }
@@ -84,10 +88,15 @@ while ($listener.IsListening) {
 
         switch ("$path`:$method") {
             '/sony/system:getPowerStatus' { $s = if ($tv.power) { 'active' } else { 'standby' }; Reply $ctx 200 (Ok ('{"status":"' + $s + '"}')) }
-            '/sony/system:setPowerStatus' { $tv.power = [bool]$param.status; Reply $ctx 200 (Ok '') }
+            '/sony/system:setPowerStatus' {
+                if ($param.status -and $tv.ignorePower -gt 0) { $tv.ignorePower-- }
+                else { $tv.power = [bool]$param.status }
+                Reply $ctx 200 (Ok '')
+            }
             '/sony/system:getSystemInformation' { Reply $ctx 200 (Ok '{"product":"TV","model":"MOCK-TV","macAddr":"AA:BB:CC:DD:EE:FF"}') }
             '/sony/avContent:setPlayContent' {
                 if (-not $tv.power) { Reply $ctx 200 (Err 40005 'Display Is Turned off') }
+                elseif ($tv.ignoreInput -gt 0) { $tv.ignoreInput--; Reply $ctx 200 (Ok '') }
                 elseif ($param.uri -match '^extInput:hdmi\?port=(\d+)$') { $tv.hdmi = [int]$Matches[1]; Reply $ctx 200 (Ok '') }
                 else { Reply $ctx 200 (Err 3 'Illegal Argument') }
             }

@@ -13,15 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include "Display.h"
+#include "WindowLayout.h"
 #include "FrameGen.h"
 
 // ---- Xbox Mode -------------------------------------------------------------
 
 typedef BOOL(WINAPI* IS_FULL_SCREEN_EXPERIENCE_ACTIVE)(void);
-
-// Testing aid, see FakeMode() below: with COUCHSWITCH_FAKE_TV_MODE set, nothing in this file
-// touches the real screens or Xbox Mode; switches are only logged.
-static int FakeMode(void);
 
 // The API set only exists on Windows builds that ship the full screen experience,
 // so it is looked up at run time; its absence simply means "never in Xbox Mode".
@@ -42,7 +39,7 @@ static IS_FULL_SCREEN_EXPERIENCE_ACTIVE ResolveXboxModeApi(void)
 
 BOOL XboxModeAvailable(void)
 {
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
 		return(TRUE);
 	}
@@ -51,9 +48,9 @@ BOOL XboxModeAvailable(void)
 
 BOOL XboxModeQuery(void)
 {
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
-		return(FakeMode());
+		return(DisplayFakeMode());
 	}
 	IS_FULL_SCREEN_EXPERIENCE_ACTIVE Api = ResolveXboxModeApi();
 	return(Api != NULL && Api());
@@ -73,7 +70,7 @@ BOOL XboxModeSet(BOOL Enter, DWORD WaitMs)
 		return(TRUE);
 	}
 
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
 		TvLog(L"Test mode: would %s Xbox Mode.", Enter ? L"enter" : L"leave");
 		return(TRUE);
@@ -112,21 +109,22 @@ BOOL XboxModeSet(BOOL Enter, DWORD WaitMs)
 
 // ---- Xbox Mode's restart prompt ---------------------------------------------
 //
-// With "Enter Xbox mode on startup" switched on in Windows Settings, Windows asks every
-// time Xbox Mode is entered from the desktop whether to restart first, "to improve
-// performance". The shell keeps the answers to its Xbox Mode prompts in
-// HKCU\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration\SystemDialogResults,
-// one DWORD per prompt: with a value other than 0 there, the prompt is not shown and the
-// value is taken as the answer. For the prompt named below, 1 restarts the PC and 2 goes
-// straight into Xbox Mode. This is not documented; it is what the shell (twinui.pcshell.dll,
-// Windows 11 build 26300) reads, and where it stores the answer to its prompt on leaving.
+// Windows 11 build 26300 selects a different entry dialog when booting to
+// the desktop (_Config), booting to Xbox Mode (standard), or entering without
+// a restart option (_NoReboot). The shell looks up each answer separately.
+// Answer 2 continues directly in all three cases. Answer 1 can open Settings
+// or restart the computer, depending on the dialog. Leave exit prompts alone.
 //
 // COUCHSWITCH_XBOX_DIALOG_KEY names another registry key under HKEY_CURRENT_USER to use
 // instead, so the tests do not touch the real one. In the fake mode below without that
 // variable nothing is read or written at all.
 
 #define XBOX_DIALOG_RESULTS_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\GamingConfiguration\\SystemDialogResults"
-#define XBOX_ENTER_PROMPT L"EnterGamingPostureConfirmation"
+static const wchar_t* const EntryPrompts[] = {
+	L"EnterGamingPostureConfirmation",
+	L"EnterGamingPostureConfirmation_Config",
+	L"EnterGamingPostureConfirmation_NoReboot",
+};
 #define XBOX_ENTER_WITHOUT_RESTART 2
 
 // Returns FALSE when the key must be left alone (fake mode).
@@ -137,7 +135,7 @@ static BOOL XboxDialogKeyPath(wchar_t* Path, DWORD PathCount)
 	{
 		return(TRUE);
 	}
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
 		return(FALSE);
 	}
@@ -145,61 +143,71 @@ static BOOL XboxDialogKeyPath(wchar_t* Path, DWORD PathCount)
 	return(TRUE);
 }
 
+static BOOL DirectEntrySaved(HKEY Key, const wchar_t* Name)
+{
+	DWORD Answer = 0;
+	DWORD Size = sizeof(Answer);
+	return(RegGetValueW(Key, NULL, Name, RRF_RT_REG_DWORD, NULL, &Answer, &Size) == ERROR_SUCCESS &&
+		Answer == XBOX_ENTER_WITHOUT_RESTART);
+}
+
+// The first value is the setting used by earlier releases. Keep recognising
+// it so existing installations get the other answers when the app starts.
 BOOL XboxModeRestartPromptSkipped(void)
 {
 	wchar_t Path[MAX_PATH];
-	DWORD Answer = 0;
-	DWORD Size = sizeof(Answer);
-	if (!XboxDialogKeyPath(Path, _countof(Path)))
-	{
+	HKEY Key;
+	if (!XboxDialogKeyPath(Path, _countof(Path)) ||
+		RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, KEY_QUERY_VALUE, &Key) != ERROR_SUCCESS)
 		return(FALSE);
-	}
-	return(RegGetValueW(HKEY_CURRENT_USER, Path, XBOX_ENTER_PROMPT, RRF_RT_REG_DWORD, NULL, &Answer, &Size) == ERROR_SUCCESS &&
-		Answer == XBOX_ENTER_WITHOUT_RESTART);
+	BOOL Skip = DirectEntrySaved(Key, EntryPrompts[0]);
+	RegCloseKey(Key);
+	return(Skip);
 }
 
 DWORD XboxModeSkipRestartPrompt(BOOL Skip)
 {
 	wchar_t Path[MAX_PATH];
-	if (!XboxDialogKeyPath(Path, _countof(Path)))
-	{
-		return(ERROR_SUCCESS);
-	}
-	if (XboxModeRestartPromptSkipped() == Skip)
-	{
-		// Also when it is to be shown again and holds another answer: that one is not ours.
-		return(ERROR_SUCCESS);
-	}
+	if (!XboxDialogKeyPath(Path, _countof(Path))) return(ERROR_SUCCESS);
 
-	HKEY Key = NULL;
-	LONG Result = RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
-	if (Result != ERROR_SUCCESS)
+	HKEY Key;
+	REGSAM Access = KEY_QUERY_VALUE | KEY_SET_VALUE;
+	LONG Result = Skip ?
+		RegCreateKeyExW(HKEY_CURRENT_USER, Path, 0, NULL, 0, Access, NULL, &Key, NULL) :
+		RegOpenKeyExW(HKEY_CURRENT_USER, Path, 0, Access, &Key);
+	if (!Skip && Result == ERROR_FILE_NOT_FOUND) return(ERROR_SUCCESS);
+	if (Result != ERROR_SUCCESS) return((DWORD)Result);
+
+	BOOL Changed = FALSE;
+	for (size_t i = 0; i < _countof(EntryPrompts); i++)
 	{
-		return((DWORD)Result);
-	}
-	if (Skip)
-	{
-		DWORD Answer = XBOX_ENTER_WITHOUT_RESTART;
-		Result = RegSetValueExW(Key, XBOX_ENTER_PROMPT, 0, REG_DWORD, (const BYTE*)&Answer, sizeof(Answer));
-	}
-	else
-	{
-		Result = RegDeleteValueW(Key, XBOX_ENTER_PROMPT);
-		if (Result == ERROR_FILE_NOT_FOUND)
+		const wchar_t* Name = EntryPrompts[i];
+		if (DirectEntrySaved(Key, Name) == Skip) continue;
+		if (Skip)
 		{
-			Result = ERROR_SUCCESS;
+			DWORD Answer = XBOX_ENTER_WITHOUT_RESTART;
+			Result = RegSetValueExW(Key, Name, 0, REG_DWORD, (const BYTE*)&Answer, sizeof(Answer));
 		}
+		else
+		{
+			// Only remove our direct-entry answer, never a different choice.
+			Result = RegDeleteValueW(Key, Name);
+			if (Result == ERROR_FILE_NOT_FOUND) Result = ERROR_SUCCESS;
+		}
+		if (Result != ERROR_SUCCESS) break;
+		Changed = TRUE;
 	}
 	RegCloseKey(Key);
-	TvLog(Result == ERROR_SUCCESS ?
-		(Skip ? L"Xbox Mode will be entered without the prompt to restart first." : L"Windows asks again whether to restart before entering Xbox Mode.") :
-		L"Could not change Xbox Mode's restart prompt (error %lu).", Result);
+	if (Result != ERROR_SUCCESS)
+		TvLog(L"Could not change Xbox Mode entry prompts (error %lu).", Result);
+	else if (Changed)
+		TvLog(Skip ? L"Xbox Mode entry confirmations skipped." : L"Xbox Mode entry confirmations restored.");
 	return((DWORD)Result);
 }
 
 // ---- connected and active displays -----------------------------------------
 
-static LONG QueryPaths(UINT32 Flags, DISPLAYCONFIG_PATH_INFO** PathsOut, UINT32* PathCountOut)
+LONG DisplayQueryPaths(UINT32 Flags, DISPLAYCONFIG_PATH_INFO** PathsOut, UINT32* PathCountOut)
 {
 	LONG Result = ERROR_GEN_FAILURE;
 	*PathsOut = NULL;
@@ -237,6 +245,17 @@ static LONG QueryPaths(UINT32 Flags, DISPLAYCONFIG_PATH_INFO** PathsOut, UINT32*
 		}
 	}
 	return(Result);
+}
+
+BOOL DisplayIsZako(const DISPLAYCONFIG_PATH_INFO* Path)
+{
+	DISPLAYCONFIG_TARGET_DEVICE_NAME Name = { 0 };
+	Name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+	Name.header.size = sizeof(Name);
+	Name.header.adapterId = Path->targetInfo.adapterId;
+	Name.header.id = Path->targetInfo.id;
+	return(DisplayConfigGetDeviceInfo(&Name.header) == ERROR_SUCCESS &&
+		_wcsicmp(Name.monitorFriendlyDeviceName, L"Zako HDR") == 0);
 }
 
 // Extracts the monitor's model ID from its device path, which looks like
@@ -280,7 +299,7 @@ int DisplayActiveMonitors(wchar_t Ids[][16], int Maximum)
 	DISPLAYCONFIG_PATH_INFO* Paths = NULL;
 	UINT32 PathCount = 0;
 	int Count = 0;
-	if (QueryPaths(QDC_ONLY_ACTIVE_PATHS, &Paths, &PathCount) != ERROR_SUCCESS)
+	if (DisplayQueryPaths(QDC_ONLY_ACTIVE_PATHS, &Paths, &PathCount) != ERROR_SUCCESS)
 	{
 		return(0);
 	}
@@ -295,45 +314,54 @@ int DisplayActiveMonitors(wchar_t Ids[][16], int Maximum)
 	return(Count);
 }
 
+int DisplayClassifyPaths(const TV_CONFIG* Tv, const DISPLAYCONFIG_PATH_INFO* Paths, UINT32 Count)
+{
+	if (!Count) return(DISPLAY_TARGET_UNKNOWN);
+	if (Count == 1 && DisplayIsZako(Paths)) return(DISPLAY_TARGET_VIRTUAL);
+	for (UINT32 i = 0; i < Count; i++)
+	{
+		wchar_t Id[16];
+		if (!TargetMonitorId(&Paths[i], Id, _countof(Id))) return(DISPLAY_TARGET_UNKNOWN);
+		if (!IsTvId(Tv, Id)) return(DISPLAY_TARGET_MONITOR);
+	}
+	return(DISPLAY_TARGET_TV);
+}
+
+int DisplayCurrentTarget(const TV_CONFIG* Tv)
+{
+	int Fake = DisplayFakeMode();
+	if (Fake >= 0) return(Fake ? DISPLAY_TARGET_TV : DISPLAY_TARGET_MONITOR);
+	DISPLAYCONFIG_PATH_INFO* Paths = NULL;
+	UINT32 Count = 0;
+	if (DisplayQueryPaths(QDC_ONLY_ACTIVE_PATHS, &Paths, &Count) != ERROR_SUCCESS)
+		return(DISPLAY_TARGET_UNKNOWN);
+	int Target = DisplayClassifyPaths(Tv, Paths, Count);
+	free(Paths);
+	return(Target);
+}
+
 BOOL DisplayTvIsOnly(const TV_CONFIG* Tv)
 {
-	if (FakeMode() >= 0)
-	{
-		return(FakeMode());
-	}
-	wchar_t Ids[16][16];
-	int Count = DisplayActiveMonitors(Ids, _countof(Ids));
-	if (Count == 0)
-	{
-		return(FALSE);
-	}
-	for (int i = 0; i < Count; i++)
-	{
-		if (!IsTvId(Tv, Ids[i]))
-		{
-			return(FALSE);
-		}
-	}
-	return(TRUE);
+	return(DisplayCurrentTarget(Tv) == DISPLAY_TARGET_TV);
 }
 
 BOOL DisplayTargetConnected(const TV_CONFIG* Tv, BOOL WantTv)
 {
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
 		return(TRUE);
 	}
 	DISPLAYCONFIG_PATH_INFO* Paths = NULL;
 	UINT32 PathCount = 0;
 	BOOL Connected = FALSE;
-	if (QueryPaths(QDC_ALL_PATHS, &Paths, &PathCount) != ERROR_SUCCESS)
+	if (DisplayQueryPaths(QDC_ALL_PATHS, &Paths, &PathCount) != ERROR_SUCCESS)
 	{
 		return(FALSE);
 	}
 	for (UINT32 i = 0; i < PathCount && !Connected; i++)
 	{
 		wchar_t Id[16];
-		if (Paths[i].targetInfo.targetAvailable && TargetMonitorId(&Paths[i], Id, _countof(Id)))
+		if (Paths[i].targetInfo.targetAvailable && !DisplayIsZako(&Paths[i]) && TargetMonitorId(&Paths[i], Id, _countof(Id)))
 		{
 			Connected = (IsTvId(Tv, Id) != FALSE) == (WantTv != FALSE);
 		}
@@ -360,7 +388,7 @@ void DisplayDescribe(const TV_CONFIG* Tv, wchar_t* Text, size_t TextCount)
 
 // ---- switching -------------------------------------------------------------
 
-static BOOL SameTarget(const DISPLAYCONFIG_PATH_INFO* A, const DISPLAYCONFIG_PATH_INFO* B)
+BOOL DisplaySameTarget(const DISPLAYCONFIG_PATH_INFO* A, const DISPLAYCONFIG_PATH_INFO* B)
 {
 	return(A->targetInfo.id == B->targetInfo.id &&
 		A->targetInfo.adapterId.LowPart == B->targetInfo.adapterId.LowPart &&
@@ -376,7 +404,7 @@ static BOOL SameSource(const DISPLAYCONFIG_PATH_INFO* A, const DISPLAYCONFIG_PAT
 
 LONG DisplaySwitch(const TV_CONFIG* Tv, BOOL ToTv, BOOL ValidateOnly)
 {
-	if (FakeMode() >= 0)
+	if (DisplayFakeMode() >= 0)
 	{
 		if (!ValidateOnly)
 		{
@@ -389,7 +417,7 @@ LONG DisplaySwitch(const TV_CONFIG* Tv, BOOL ToTv, BOOL ValidateOnly)
 	UINT32 PathCount = 0;
 	UINT32 ChosenCount = 0;
 
-	LONG Result = QueryPaths(QDC_ALL_PATHS, &Paths, &PathCount);
+	LONG Result = DisplayQueryPaths(QDC_ALL_PATHS, &Paths, &PathCount);
 	if (Result != ERROR_SUCCESS)
 	{
 		return(Result);
@@ -408,14 +436,14 @@ LONG DisplaySwitch(const TV_CONFIG* Tv, BOOL ToTv, BOOL ValidateOnly)
 
 			if (!Path->targetInfo.targetAvailable ||
 				(Pass == 0 && !(Path->flags & DISPLAYCONFIG_PATH_ACTIVE)) ||
-				!TargetMonitorId(Path, Id, _countof(Id)) ||
+				DisplayIsZako(Path) || !TargetMonitorId(Path, Id, _countof(Id)) ||
 				(IsTvId(Tv, Id) != FALSE) != (ToTv != FALSE))
 			{
 				continue;
 			}
 			for (UINT32 c = 0; c < ChosenCount && !Taken; c++)
 			{
-				Taken = SameTarget(&Chosen[c], Path) || SameSource(&Chosen[c], Path);
+				Taken = DisplaySameTarget(&Chosen[c], Path) || SameSource(&Chosen[c], Path);
 			}
 			if (!Taken)
 			{
@@ -455,7 +483,7 @@ LONG DisplaySwitch(const TV_CONFIG* Tv, BOOL ToTv, BOOL ValidateOnly)
 // Testing aid: COUCHSWITCH_FAKE_TV_MODE=1 pretends Windows is in Xbox Mode with the TV as the
 // only display, =0 that it is on the desktop with the picture on the monitor. Either
 // way the real screens and Xbox Mode are left alone, so tests cannot disturb them.
-static int FakeMode(void)
+int DisplayFakeMode(void)
 {
 	wchar_t Value[8];
 	DWORD Length = GetEnvironmentVariableW(L"COUCHSWITCH_FAKE_TV_MODE", Value, _countof(Value));
@@ -470,7 +498,7 @@ BOOL TvXboxModeOrUnrestricted(const TV_CONFIG* Tv)
 	{
 		return(TRUE);
 	}
-	int Fake = FakeMode();
+	int Fake = DisplayFakeMode();
 	return(Fake >= 0 ? Fake : XboxModeQuery());
 }
 
@@ -484,16 +512,15 @@ BOOL TvAutomationAllowed(const TV_CONFIG* Tv)
 	{
 		return(TRUE);
 	}
-	int Fake = FakeMode();
+	int Fake = DisplayFakeMode();
 	return(Fake >= 0 ? Fake : (XboxModeQuery() && DisplayTvIsOnly(Tv)));
 }
 
 // ---- the whole "switch screens" action -------------------------------------
 
-BOOL DisplaySwitchMode(const TV_CONFIG* Tv, int Target)
+static BOOL SwitchPhysicalOutput(const TV_CONFIG* Tv, BOOL ToTv)
 {
 	wchar_t State[320];
-	BOOL ToTv = Target == DISPLAY_TARGET_TOGGLE ? !DisplayTvIsOnly(Tv) : Target == DISPLAY_TARGET_TV;
 	LONG Result;
 
 	DisplayDescribe(Tv, State, _countof(State));
@@ -527,12 +554,16 @@ BOOL DisplaySwitchMode(const TV_CONFIG* Tv, int Target)
 	}
 	else
 	{
-		XboxModeSet(FALSE, 10000);
+		// Check availability before leaving Xbox Mode. A waking monitor
+		// can take a few seconds to report itself to Windows.
+		ULONGLONG Deadline = GetTickCount64() + 6000;
+		while (!DisplayTargetConnected(Tv, FALSE) && GetTickCount64() < Deadline) Sleep(300);
 		if (!DisplayTargetConnected(Tv, FALSE))
 		{
 			TvLog(L"Switch cancelled: no monitor other than the TV is connected.");
 			return(FALSE);
 		}
+		XboxModeSet(FALSE, 10000);
 		Result = DisplaySwitch(Tv, FALSE, FALSE);
 		if (Result != ERROR_SUCCESS)
 		{
@@ -548,6 +579,18 @@ BOOL DisplaySwitchMode(const TV_CONFIG* Tv, int Target)
 	DisplayDescribe(Tv, State, _countof(State));
 	TvLog(L"Switched to the %s. Now: %s.", ToTv ? L"TV" : L"monitor", State);
 	// The screens differ in refresh rate: Lossless Scaling's target frame rate goes along.
-	FrameGenFollowScreen(Tv, ToTv);
+	FrameGenFollowScreen(Tv);
 	return(TRUE);
+}
+
+BOOL DisplaySwitchMode(const TV_CONFIG* Tv, int Target)
+{
+	BOOL ToTv = Target == DISPLAY_TARGET_TOGGLE ? !DisplayTvIsOnly(Tv) : Target == DISPLAY_TARGET_TV;
+	WindowLayoutBefore();
+	BOOL Ok = SwitchPhysicalOutput(Tv, ToTv);
+	// The resident process can keep checking delayed monitor link loss
+	// after this command returns, without holding up the UI.
+	wchar_t Ids[2][16];
+	WindowLayoutAfter(Ok && !ToTv && DisplayFakeMode() < 0 && DisplayActiveMonitors(Ids, 2) <= 1);
+	return(Ok);
 }

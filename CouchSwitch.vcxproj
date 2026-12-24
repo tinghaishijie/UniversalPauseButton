@@ -150,6 +150,9 @@
     <ClCompile Include="EpicSteam.c" />
     <ClCompile Include="FrameGen.c" />
     <ClCompile Include="Main.c" />
+    <ClCompile Include="Stream.c" />
+    <ClCompile Include="WindowLayout.c" />
+    <ClCompile Include="MonitorReturn.c" />
     <ClCompile Include="SteamKeys.c" />
     <ClCompile Include="Tv.c" />
   </ItemGroup>
@@ -161,6 +164,9 @@
     <ClInclude Include="FrameGen.h" />
     <ClInclude Include="Main.h" />
     <ClInclude Include="Settings.h" />
+    <ClInclude Include="Stream.h" />
+    <ClInclude Include="WindowLayout.h" />
+    <ClInclude Include="MonitorReturn.h" />
     <ClInclude Include="SteamKeys.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="Tv.h" />

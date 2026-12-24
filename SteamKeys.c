@@ -26,6 +26,7 @@
 
 #include <Windows.h>
 #include <Xinput.h>
+#include <shellapi.h>
 #include <TlHelp32.h>
 #pragma warning(push)
 #pragma warning(disable: 4191)   // A function pointer cast inside hidpi.h.
@@ -38,6 +39,7 @@
 #include "SteamKeys.h"
 #include "Tv.h"
 #include "Display.h"
+#include "Stream.h"
 
 #pragma comment(lib, "hid.lib")
 
@@ -242,13 +244,19 @@ static BOOL SteamIsRunning(void)
 // be typed into whatever program is in front (a browser would switch tabs).
 static BOOL CALLBACK FindBigPictureProc(HWND Window, LPARAM Parameter);
 
+HWND SteamBigPictureWindow(void)
+{
+	HWND Found = NULL;
+	EnumWindows(FindBigPictureProc, (LPARAM)&Found);
+	return(Found);
+}
+
 static BOOL BigPictureIsOpen(void)
 {
 	static ULONGLONG CheckedAt = 0;
 	static BOOL Open = FALSE;
 	ULONGLONG Now = GetTickCount64();
 	wchar_t Fake[MAX_PATH];
-	HWND Found = NULL;
 
 	if (FakePadPath(Fake, _countof(Fake)))
 	{
@@ -259,8 +267,7 @@ static BOOL BigPictureIsOpen(void)
 		return(Open);
 	}
 	CheckedAt = Now;
-	EnumWindows(FindBigPictureProc, (LPARAM)&Found);
-	Open = Found != NULL;
+	Open = SteamBigPictureWindow() != NULL;
 	return(Open);
 }
 
@@ -971,86 +978,247 @@ DWORD SteamKeysHideXboxButton(BOOL Hide)
 }
 
 // ---- Big Picture fills the screen in Xbox Mode -----------------------------
-// Big Picture that is opened while Windows is in Xbox Mode does not come up full screen.
-// Its window is borderless but only as large as Big Picture's windowed size (1280 x 800
-// before scaling: 1942 x 1256 in the middle of a 3840 x 2160 screen at 150 %). Out of
-// Xbox Mode the same request gives a window that fills the screen. Maximizing the window
-// makes it fill the screen, and Big Picture then draws at that size. (Alt+Enter is no
-// help: it leaves Big Picture.) Seen on 2026-12-16 with Windows build 26300 and the Steam
-// client of November 2026.
-//
-// So while Xbox Mode is on, a Big Picture window in front that is smaller than its
-// screen is maximized. Only the window in front is looked at: Xbox Mode shows one app at
-// a time and keeps the others cloaked.
-
-#define FILL_CHECK_MS      500    // How often the window in front is looked at.
-#define FILL_RETRY_MS     5000    // The same window is not maximized again sooner than this.
+// Switching between a TV and an indirect display can leave the previous
+// size on a borderless Big Picture window, even when Windows says maximized.
+// The stream hooks fit it once after switching. In Xbox Mode also recheck
+// when Steam comes to the foreground after being cloaked by the shell.
+#define FILL_CHECK_MS      500
+#define FILL_RETRY_MS     5000
 
 static volatile LONG gFillStarted = 0;
 
-// The window's size and its screen's; TRUE when the window covers the screen.
-static BOOL FillsItsScreen(HWND Window, RECT* Rect, RECT* Screen)
+// Always compare the drawable area and the monitor in physical pixels.
+// A maximized 16:9 window can still cover a smaller 16:10 screen while
+// leaving much of the Steam UI beyond the visible right and bottom edges.
+typedef struct
+{
+	RECT Frame, Client, Screen;
+} PICTURE_BOUNDS;
+
+static BOOL PictureBounds(HWND Window, PICTURE_BOUNDS* Bounds)
 {
 	MONITORINFO Monitor = { sizeof(Monitor) };
-	if (!GetWindowRect(Window, Rect) ||
+	if (!GetWindowRect(Window, &Bounds->Frame) || !GetClientRect(Window, &Bounds->Client) ||
 		!GetMonitorInfoW(MonitorFromWindow(Window, MONITOR_DEFAULTTONEAREST), &Monitor))
+		return(FALSE);
+	SetLastError(ERROR_SUCCESS);
+	if (!MapWindowPoints(Window, NULL, (POINT*)&Bounds->Client, 2) && GetLastError()) return(FALSE);
+	Bounds->Screen = Monitor.rcMonitor;
+	return(!IsRectEmpty(&Bounds->Client) && !IsRectEmpty(&Bounds->Screen));
+}
+
+static BOOL PictureFits(const PICTURE_BOUNDS* Bounds)
+{
+	const RECT* R = &Bounds->Client;
+	const RECT* S = &Bounds->Screen;
+	return(labs(R->left - S->left) <= 2 && labs(R->right - S->right) <= 2 &&
+		labs(R->top - S->top) <= 2 && labs(R->bottom - S->bottom) <= 2);
+}
+
+// Match the client rectangle, including on displays with different DPI.
+// Do not activate Steam, change its stacking order or unminimize it.
+static BOOL FitInPixels(HWND Window)
+{
+	PICTURE_BOUNDS B;
+	if (!PictureBounds(Window, &B)) return(FALSE);
+	if (PictureFits(&B)) return(TRUE);
+	RECT Target = B.Screen;
+	int X = Target.left + B.Frame.left - B.Client.left;
+	int Y = Target.top + B.Frame.top - B.Client.top;
+	int W = Target.right + B.Frame.right - B.Client.right - X;
+	int H = Target.bottom + B.Frame.bottom - B.Client.bottom - Y;
+	if (W <= 0 || H <= 0 || IsIconic(Window)) return(FALSE);
+	if (!SetWindowPos(Window, NULL, X, Y, W, H, SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE |
+		SWP_NOZORDER | SWP_NOOWNERZORDER)) return(FALSE);
+
+	for (int i = 0; i < 10; i++)
 	{
-		// Not known: say it fills, so that nothing is done to the window.
-		SetRectEmpty(Rect);
-		SetRectEmpty(Screen);
-		return(TRUE);
+		Sleep(50);
+		if (IsIconic(Window) || !PictureBounds(Window, &B) || !EqualRect(&Target, &B.Screen)) return(FALSE);
+		if (PictureFits(&B))
+		{
+			TvLog(L"Steam Big Picture: fitted to %ld x %ld physical pixels.", Target.right - Target.left, Target.bottom - Target.top);
+			return(TRUE);
+		}
 	}
-	*Screen = Monitor.rcMonitor;
-	return(Rect->left <= Screen->left && Rect->top <= Screen->top &&
-		Rect->right >= Screen->right && Rect->bottom >= Screen->bottom);
+	return(FALSE);
+}
+
+BOOL SteamFitBigPicture(HWND Window)
+{
+	if (!Window || DisplayFakeMode() >= 0 || IsIconic(Window) ||
+		ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE) return(FALSE);
+	DPI_AWARENESS_CONTEXT Prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	BOOL Ok = FitInPixels(Window);
+	if (Prior) SetThreadDpiAwarenessContext(Prior);
+	return(Ok);
+}
+
+// Use the existing worker for shell transitions and for a completed
+// stream restore. The initial desktop is not an exit. In particular,
+// never police a Big Picture window the user opens on the desktop.
+enum { PICTURE_NONE, PICTURE_DESK, PICTURE_XBOX, PICTURE_PAUSE };
+static volatile LONG PictureSignal, PictureSleeping, AwaitingResume;
+
+void SteamPictureRestored(BOOL Xbox)
+{
+	InterlockedExchange(&PictureSignal, Xbox ? PICTURE_XBOX : PICTURE_DESK);
+}
+
+void SteamPictureSuspend(BOOL Sleeping)
+{
+	if (Sleeping)
+	{
+		InterlockedExchange(&PictureSleeping, TRUE);
+		InterlockedExchange(&PictureSignal, PICTURE_PAUSE);
+	}
+	else
+	{
+		InterlockedExchange(&AwaitingResume, TRUE);
+		InterlockedExchange(&PictureSleeping, FALSE);
+	}
+}
+
+typedef struct
+{
+	BOOL Xbox, Pending, Restored;
+	unsigned Attempts;
+	ULONGLONG Due, Deadline;
+} PICTURE_SYNC;
+
+static void PictureTransition(PICTURE_SYNC* Sync, BOOL Xbox, LONG Signal, ULONGLONG Now)
+{
+	if (Signal == PICTURE_PAUSE)
+	{
+		Sync->Pending = FALSE;
+		return;
+	}
+	BOOL Restored = Signal == PICTURE_DESK || Signal == PICTURE_XBOX;
+	if (Xbox == Sync->Xbox && !Restored) return;
+	Sync->Xbox = Xbox;
+	Sync->Pending = !Restored || Xbox == (Signal == PICTURE_XBOX);
+	Sync->Restored = Restored;
+	Sync->Attempts = 0;
+	// Give the configured Xbox home app first chance to launch Steam.
+	// On exit let transient shell changes and immediate reconnects settle.
+	Sync->Due = Now + (Xbox ? 2500 : 1000);
+	Sync->Deadline = Now + 9000;
+}
+
+static void PictureRequest(BOOL Open)
+{
+	SHELLEXECUTEINFOW Launch = { sizeof(Launch) };
+	Launch.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+	Launch.lpFile = Open ? L"steam://open/bigpicture" : L"steam://close/bigpicture";
+	Launch.nShow = SW_SHOWNORMAL;
+	BOOL Ok = ShellExecuteExW(&Launch);
+	TvLog(L"Steam Big Picture: %s request %s.", Open ? L"open" : L"close", Ok ? L"sent" : L"failed");
+}
+
+static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
+{
+	if (!Sync->Pending || Now < Sync->Due) return;
+	if (Now > Sync->Deadline || (Sync->Restored && (StreamPending() || TvStreamHookIsSet())))
+	{
+		Sync->Pending = FALSE;
+		return;
+	}
+	HWND Window = SteamBigPictureWindow();
+	if (Window && !IsIconic(Window))
+	{
+		// Even on exit Steam can retain the old viewport while Windows
+		// settles. Use physical pixels and never activate a background app.
+		PICTURE_BOUNDS B;
+		if (PictureBounds(Window, &B) && !PictureFits(&B))
+		{
+			TvLog(L"Steam Big Picture: transition client %ldx%ld, screen %ldx%ld (physical pixels).",
+				B.Client.right - B.Client.left, B.Client.bottom - B.Client.top,
+				B.Screen.right - B.Screen.left, B.Screen.bottom - B.Screen.top);
+			SteamFitBigPicture(Window);
+		}
+	}
+	if (PictureSleeping || AwaitingResume || XboxModeQuery() != Sync->Xbox ||
+		(Sync->Restored && (StreamPending() || TvStreamHookIsSet()))) return;
+	if ((Sync->Xbox && Window && !IsIconic(Window)) || (!Sync->Xbox && !Window))
+	{
+		// A cloaked Steam window can become visible late after resume.
+		if (!Sync->Xbox && !Sync->Attempts && Sync->Restored && Now < Sync->Due + 2500) return;
+		TvLog(L"Steam Big Picture: %s verified after %s.", Sync->Xbox ? L"open" : L"closed",
+			Sync->Restored ? L"stream restore" : L"Xbox Mode change");
+		Sync->Pending = FALSE;
+		return;
+	}
+	if (Sync->Attempts >= 2)
+	{
+		TvLog(L"Steam Big Picture: could not verify %s after two requests.", Sync->Xbox ? L"open" : L"exit");
+		Sync->Pending = FALSE;
+		return;
+	}
+	if (!Sync->Xbox && ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE) return;
+	PictureRequest(Sync->Xbox);
+	Sync->Attempts++;
+	Sync->Due = GetTickCount64() + 2000;
 }
 
 static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 {
+	SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	HWND Tried = NULL;
+	RECT TriedScreen = { 0 };
 	ULONGLONG TriedAt = 0;
+	PICTURE_SYNC Sync = { 0 };
 	UNREFERENCED_PARAMETER(Parameter);
 
 	for (;;)
 	{
-		RECT Rect;
-		RECT Screen;
-
 		Sleep(FILL_CHECK_MS);
-		if (!XboxModeQuery())
+		if (PictureSleeping) { Sync.Pending = FALSE; continue; }
+		// The shell may transiently report desktop while the stream watcher
+		// decides between reclaiming Zako and restoring a physical output.
+		if (AwaitingResume)
 		{
-			continue;
+			if (StreamPending() && !TvStreamHookIsSet()) continue;
+			InterlockedExchange(&AwaitingResume, FALSE);
 		}
+		LONG Signal = InterlockedExchange(&PictureSignal, PICTURE_NONE);
+		BOOL Xbox = XboxModeQuery();
+		ULONGLONG Tick = GetTickCount64();
+		PictureTransition(&Sync, Xbox, PictureSleeping ? PICTURE_PAUSE : Signal, Tick);
+		if (PictureSleeping || AwaitingResume) continue;
+		SyncPicture(&Sync, Tick);
+		if (!Xbox) continue;
 		HWND Window = GetForegroundWindow();
-		// A window that is already maximized has been given all the room there is, even
-		// where that is less than the whole screen: asking again would never end.
-		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window) || IsZoomed(Window) ||
-			FillsItsScreen(Window, &Rect, &Screen))
+		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window)) continue;
+		PICTURE_BOUNDS B;
+		if (!PictureBounds(Window, &B)) continue;
+		if (PictureFits(&B))
 		{
+			Tried = NULL;
 			continue;
 		}
 		ULONGLONG Now = GetTickCount64();
-		if (Window == Tried && Now - TriedAt < FILL_RETRY_MS)
+		if (Window == Tried && EqualRect(&B.Screen, &TriedScreen) && Now - TriedAt < FILL_RETRY_MS)
 		{
 			continue;   // Asked a moment ago: give Steam time, and never loop on a window that refuses.
 		}
 		Tried = Window;
+		TriedScreen = B.Screen;
 		TriedAt = Now;
-		// Asynchronous, so that a Steam that is busy cannot hold this thread up.
-		ShowWindowAsync(Window, SW_MAXIMIZE);
-		TvLog(L"Steam's Big Picture was %ld x %ld on a %ld x %ld screen in Xbox Mode: maximized it.",
-			Rect.right - Rect.left, Rect.bottom - Rect.top,
-			Screen.right - Screen.left, Screen.bottom - Screen.top);
+		if (Window != GetForegroundWindow()) continue;
+		if (!SteamFitBigPicture(Window) && Window == GetForegroundWindow() && XboxModeQuery() &&
+			ClassifyWindow(Window) == FOREGROUND_BIG_PICTURE && !IsIconic(Window) && !IsZoomed(Window))
+			ShowWindowAsync(Window, SW_MAXIMIZE);
 	}
 }
 
 void SteamBigPictureFillStart(void)
 {
-	static const wchar_t* Hooks[] = { L"COUCHSWITCH_FAKE_TV_MODE", L"COUCHSWITCH_FAKE_FOREGROUND", L"COUCHSWITCH_FAKE_PAD" };
+	static const wchar_t* Hooks[] = { L"COUCHSWITCH_FAKE_TV_MODE", L"COUCHSWITCH_FAKE_FOREGROUND", L"COUCHSWITCH_FAKE_PAD",
+		L"COUCHSWITCH_TV_TEST_REGISTRY", L"COUCHSWITCH_FAKE_STREAM" };
 	wchar_t Value[4];
 
 	// Under the test hooks Xbox Mode and the window in front are made up, while the
-	// window that would be maximized is a real one on the tester's screen.
+	// window that would be resized is a real one on the tester's screen.
 	for (size_t i = 0; i < _countof(Hooks); i++)
 	{
 		SetLastError(ERROR_SUCCESS);
@@ -1098,7 +1266,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	int RawPads = 0;
 	BOOL RawBack = FALSE;
 	BOOL RawOthers = FALSE;
-	wchar_t Size[96] = L"";
+	wchar_t Size[200] = L"";
 
 	if (!gStarted)
 	{
@@ -1130,13 +1298,16 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	EnumWindows(FindBigPictureProc, (LPARAM)&BigPicture);
 	if (BigPicture != NULL)
 	{
-		RECT Rect;
-		RECT Screen;
-		BOOL Fills = FillsItsScreen(BigPicture, &Rect, &Screen);
-		swprintf_s(Size, _countof(Size), L" (%ld x %ld on a %ld x %ld screen, %s)",
-			Rect.right - Rect.left, Rect.bottom - Rect.top,
-			Screen.right - Screen.left, Screen.bottom - Screen.top,
-			Fills ? L"fills it" : L"does not fill it");
+		PICTURE_BOUNDS B = { 0 };
+		DPI_AWARENESS_CONTEXT Prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+		BOOL Known = PictureBounds(BigPicture, &B);
+		if (Prior) SetThreadDpiAwarenessContext(Prior);
+		swprintf_s(Size, _countof(Size), L" (physical px: client [%ld,%ld,%ld,%ld], frame [%ld,%ld,%ld,%ld], screen [%ld,%ld,%ld,%ld], %s, %s)",
+			B.Client.left, B.Client.top, B.Client.right, B.Client.bottom,
+			B.Frame.left, B.Frame.top, B.Frame.right, B.Frame.bottom,
+			B.Screen.left, B.Screen.top, B.Screen.right, B.Screen.bottom,
+			IsIconic(BigPicture) ? L"minimized" : IsZoomed(BigPicture) ? L"maximized" : L"normal",
+			!Known ? L"unknown" : PictureFits(&B) ? L"fits" : L"mismatch");
 	}
 
 	swprintf_s(Text, TextCount,
