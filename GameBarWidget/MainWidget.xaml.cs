@@ -14,7 +14,7 @@ using Windows.UI.Xaml.Navigation;
 namespace CouchSwitch.Widget
 {
     /// <summary>
-    /// Frame generation (when installed), pause/resume, display, and TV volume.
+    /// Frame generation (when installed), pause/resume, display, TV volume and SteamShelf.
     ///
     /// Widget -> app: each button signals a named event that CouchSwitch.exe creates
     /// (Global\CouchSwitchPause, Global\CouchSwitchDisplay, Global\CouchSwitchVolumeDown,
@@ -45,6 +45,7 @@ namespace CouchSwitch.Widget
         private const string MuteEventName = "Global\\CouchSwitchMute";
         private const string FrameGenEventName = "Global\\CouchSwitchFrameGen";
         private const string StateFileName = "state.dat";
+        private bool _syncPending;
         private const string LaunchUri = "couchswitch:launch";
 
         // Create this (empty) file in the widget's LocalState folder to have focus and key
@@ -176,6 +177,19 @@ namespace CouchSwitch.Widget
             FrameGenButton.XYFocusDown = PauseButton;
             SwitchButton.XYFocusUp = PauseButton;
             SwitchButton.XYFocusDown = MuteButton;
+            VolumeDownButton.XYFocusDown = SyncButton;
+            MuteButton.XYFocusDown = SyncButton;
+            VolumeUpButton.XYFocusDown = SyncButton;
+            SyncButton.XYFocusUp = MuteButton;
+            SyncText.Text = T("Sync game library", "同步游戏库");
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(SyncButton, SyncText.Text);
+            // Older Game Bar sessions can retain the old widget height.
+            SizeChanged += (s, e) =>
+            {
+                bool compact = e.NewSize.Height < 376;
+                ActionRows.RowSpacing = FirstRows.Spacing = compact ? 6 : 16;
+                ActionRows.Padding = new Thickness(24, 8, 24, compact ? 6 : 20);
+            };
             MuteText.Text = T("Mute TV", "电视静音");
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeDownButton, T("TV volume down", "电视音量减"));
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeUpButton, T("TV volume up", "电视音量加"));
@@ -763,6 +777,62 @@ namespace CouchSwitch.Widget
         }
 
         // ---- actions -----------------------------------------------------------
+
+        // A file creation wakes SteamShelf directly. Only look for a reply while this
+        // request is outstanding. No timer scans the library when the widget is idle.
+        private async void SyncButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_syncPending) return;
+            _syncPending = true;
+            string id = Guid.NewGuid().ToString("N");
+            string dir = ApplicationData.Current.LocalFolder.Path;
+            string request = System.IO.Path.Combine(dir, "steamshelf-" + id + ".request");
+            string result = System.IO.Path.Combine(dir, "steamshelf.result");
+            try
+            {
+                SyncText.Text = T("Syncing…", "正在同步…");
+                ShowStatus(T("Contacting SteamShelf…", "正在联系 SteamShelf…"), 6);
+                System.IO.File.WriteAllText(request, "");
+                bool accepted = false;
+                for (int i = 0; i < 120; ++i)
+                {
+                    await System.Threading.Tasks.Task.Delay(250);
+                    string reply = "";
+                    try { reply = System.IO.File.ReadAllText(result); }
+                    catch (System.IO.IOException) { }
+                    if (!reply.StartsWith(id + " ", StringComparison.Ordinal))
+                    {
+                        if (!accepted && i >= 19) break;
+                        continue;
+                    }
+                    string code = reply.Substring(id.Length + 1);
+                    if (code == "working")
+                    {
+                        if (!accepted) ShowStatus(T("Updating the game library…", "正在更新游戏库…"), 30);
+                        accepted = true;
+                        continue;
+                    }
+                    if (code == "ok") ShowStatus(T("Game library synced.", "游戏库已同步。"), 4);
+                    else if (code == "pending") ShowStatus(T("Library refreshed. Checking missing details.", "游戏库已刷新，正在查询缺失资料。"), 5);
+                    else if (code == "restart") ShowStatus(T("Epic shortcuts changed. Restart Steam.", "Epic 快捷方式有变化，请重启 Steam。"), 6);
+                    else if (code == "epic-error") ShowError(T("Epic sync failed. Check SteamShelf.", "Epic 同步失败，请查看 SteamShelf。"));
+                    else ShowError(T("Library unavailable. Check Steam and SteamShelf.", "游戏库未刷新，请检查 Steam 和 SteamShelf。"));
+                    return;
+                }
+                ShowError(accepted ? T("Sync is taking longer. Check SteamShelf.", "同步耗时较长，请查看 SteamShelf。")
+                    : T("Start SteamShelf and try again.", "请先启动 SteamShelf，再试一次。"));
+            }
+            catch (Exception)
+            {
+                ShowError(T("Could not request library sync.", "无法发送游戏库同步请求。"));
+            }
+            finally
+            {
+                try { System.IO.File.Delete(request); } catch (Exception) { }
+                SyncText.Text = T("Sync game library", "同步游戏库");
+                _syncPending = false;
+            }
+        }
 
         /// <summary>Signals one of the desktop app's named events. False if the app isn't there.</summary>
         private bool Signal(string eventName, out int error)
