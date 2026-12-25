@@ -10,12 +10,13 @@ A small Windows tray app for a PC that is both a desk machine and a console on t
 - **Stream games** to a virtual HDR display and return to the original screen on disconnect.
 - **Steam's menus on the Select button**, so the Xbox button can stay with Game Bar.
 - **Steam's Big Picture as the home of Xbox Mode**, in place of the Xbox app.
-- **Epic games in Steam's library**: installed Epic Games Store games show up in Steam, with their covers, and go again when they are uninstalled.
 - **No stray mouse pointer** on the TV: it is hidden in Xbox Mode while nobody moves it.
 - **Frame generation from the controller**: Lossless Scaling on and off for the game in front, without a keyboard.
 - A **Game Bar widget** to pause, to switch screens, to set the TV volume and to switch frame generation with a controller.
 
 CouchSwitch grew out of [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton) by Ryan Ries. Its pause feature, which suspends the foreground window's process (or a named process) with `NtSuspendProcess` and resumes it later, is still at the core.
+
+**Upgrading from Epic sync in CouchSwitch?** Install [SteamShelf](SteamShelf/README.md) and migrate your shortcuts before replacing the old executable. The new CouchSwitch no longer handles Epic launches. The Game Bar widget's **Sync game library** button now sends an incremental refresh to SteamShelf.
 
 ## Usage
 
@@ -58,7 +59,6 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `HideIdleCursor` | DWORD | `1` | 0–1 | Hide the mouse pointer in Xbox Mode while nobody moves it (see below). |
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | How long the pointer rests before it is hidden, in milliseconds. |
 | `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | `0` hides the resting pointer on the desktop as well, for Windows versions without Xbox Mode. |
-| `EpicInSteam` | DWORD | `0` | 0–1 | Show the installed Epic Games Store games in Steam's library (see below). |
 | `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling's target frame rate follows the screen in use (see below). |
 | `LsTargetOnTv` | DWORD | `60` | 10–1000 | That rate, in frames per second, while the picture is on the TV. |
 | `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | The rate while the picture is on the monitor. |
@@ -177,25 +177,6 @@ After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the n
 
 The Select button feature works with XInput controllers. In Xbox Mode Windows shows a background program a controller with every button released, so the button is read from the controller's Raw Input reports as well as through XInput. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front. In a game the long press is only sent while Steam is in Big Picture (in front or behind the game): with Steam's desktop client, or without Steam, the keys would just be typed into the program in front. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
 
-## Epic Games Store games in Steam
-
-Steam's Big Picture makes a good console screen, but it only lists Steam's own games. With **Show installed Epic Games Store games in Steam's library** turned on in Settings (`EpicInSteam`, off by default), every Epic game that is installed on the PC is added to Steam's library as a non-Steam game, with its cover and its wide picture. Games that are not installed are not listed.
-
-The entries are kept up to date while CouchSwitch runs: a game that the Epic Games Launcher installs is added, one that it uninstalls is taken out, along with its pictures. **Steam reads its list of non-Steam games only when it starts, so a change shows after Steam has been restarted.** Turning the setting off takes the entries out again. Other non-Steam games are never touched, and the file as it was before the last change is kept next to it (`shortcuts.vdf.couchswitch.bak`). An entry you rename in Steam, or give other artwork, stays as you made it.
-
-A game started from Steam is started through the launcher, because the launcher signs the game in. Steam shows a non-Steam game as running for as long as the program it started lives, so the entry starts CouchSwitch, which asks the launcher with the launcher's own link (`com.epicgames.launcher://apps/...?action=launch`) and then stays until no program from the game's folder is running any more.
-
-This needs the rewritten Epic Games Launcher, the one that keeps its data in `%LOCALAPPDATA%\com.epicgames.eglv2`; the launcher before it is not supported. CouchSwitch reads the launcher's list of installations and its catalog there, takes the pictures from the launcher's picture folder (or from Epic's servers when one is missing), and writes `userdata\<account>\config\shortcuts.vdf` and the `grid` folder next to it in Steam's folder. Epic does not document these files, so a launcher update may change them.
-
-| Argument | Action |
-| --- | --- |
-| `--epic-sync` / `--epic-remove` | Put the entries into Steam once, or take them out, whatever the setting says |
-| `--epic-check` | Logs what was found in the launcher's data and in Steam |
-| `--epic-launch <game>` | What Steam's entries run |
-| `--epic-watch` | Keeps the entries up to date until it is ended, as the app does in the background |
-
-To test without the launcher or Steam, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Epic.Smoke.ps1`. It works on made-up folders, and the app may keep running.
-
 ## Frame generation from the controller
 
 [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) adds generated frames and scaling to any game, but it is switched on and off with a keyboard shortcut, and on the couch there is no keyboard. When Lossless Scaling is installed, the Game Bar widget starts with **Start frame generation** or **Stop frame generation**. The controller lands on this button first. Press Down once for Pause. The row is drawn "on" while Lossless Scaling is scaling.
@@ -267,13 +248,14 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 - **游戏串流**使用虚拟 HDR 显示器，断开后恢复原屏幕。
 - **用 Select 键打开 Steam 菜单**：把 Xbox 键留给 Game Bar。
 - **把 Steam 大屏幕模式设为 Xbox 模式的主页**：代替 Xbox 应用。
-- **Epic 游戏进 Steam 库**：已安装的 Epic 游戏带着封面出现在 Steam 里，卸载后自动消失。
 - **电视上不留鼠标指针**：在 Xbox 模式下，没人动鼠标时自动隐藏指针。
 - **用手柄开关补帧**：不用键盘，就能给前台的游戏打开或关闭 Lossless Scaling。
 - **Game Bar 小组件**：用手柄暂停游戏、切换屏幕、调电视音量、开关补帧。
 
 CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/ryanries/UniversalPauseButton)。它的暂停功能仍是核心：用 `NtSuspendProcess` 挂起当前前台窗口对应的进程（或指定名字的进程），之后再恢复。
 
+
+**旧版用户请先迁移 Epic 快捷方式。** 新版 CouchSwitch 已移除 Epic 启动和同步功能。替换旧程序前，先按 [SteamShelf 使用说明](SteamShelf/README.md) 迁移。Game Bar 小组件底部的“同步游戏库”按钮会通知 SteamShelf 执行增量同步。
 
 ## 使用方法
 
@@ -314,7 +296,6 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `HideIdleCursor` | DWORD | `1` | 0–1 | 在 Xbox 模式下，没人动鼠标时隐藏指针（见下文）。 |
 | `CursorIdleTimeoutMs` | DWORD | `2000` | 200–60000 | 指针静止多久后隐藏，单位毫秒。 |
 | `HideCursorOnlyInXboxMode` | DWORD | `1` | 0–1 | 设为 `0` 时在桌面上也隐藏静止的指针，供没有 Xbox 模式的 Windows 版本使用。 |
-| `EpicInSteam` | DWORD | `0` | 0–1 | 把已安装的 Epic 游戏显示在 Steam 库里（见下文）。 |
 | `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling 的目标帧率跟随当前使用的屏幕（见下文）。 |
 | `LsTargetOnTv` | DWORD | `60` | 10–1000 | 画面在电视上时的目标帧率（帧/秒）。 |
 | `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | 画面在显示器上时的目标帧率。 |
@@ -428,25 +409,6 @@ Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或�
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
 Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台程序的手柄状态里所有按键都是松开的，所以除了 XInput，程序还会从手柄的 Raw Input 报告里读这个键。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台时不发送任何按键。在游戏里，只有 Steam 处于大屏幕模式（在前台或在游戏后面）时才发送长按对应的按键：Steam 是桌面客户端或没有运行时，这些按键只会被打进前台的程序里。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
-
-## Epic 游戏进 Steam 库
-
-Steam 的大屏幕模式很适合当主机界面，但它只列出 Steam 自己的游戏。在 Settings 里打开 **Show installed Epic Games Store games in Steam's library**（`EpicInSteam`，默认关闭）后，电脑上每个已安装的 Epic 游戏都会作为“非 Steam 游戏”加进 Steam 库，带封面和横幅图。没安装的游戏不会列出。
-
-CouchSwitch 运行期间这些条目会自动保持最新：Epic 启动器装好一个游戏就加进去，卸载了就连同图片一起拿掉。**Steam 只在启动时读取非 Steam 游戏的列表，所以变化要在重启 Steam 之后才显示。** 关闭这个选项会把这些条目移除。其他非 Steam 游戏不会被改动，上一次修改前的文件会保留在旁边（`shortcuts.vdf.couchswitch.bak`）。你在 Steam 里给条目改的名字或换的图片会保留。
-
-从 Steam 启动游戏时是通过启动器启动的，因为游戏的登录是启动器给的。Steam 把它启动的那个程序活着的时间当作游戏的运行时间，所以条目启动的是 CouchSwitch：它用启动器自己的链接（`com.epicgames.launcher://apps/...?action=launch`）提出请求，然后一直等到游戏文件夹里再没有程序在运行为止。
-
-需要重写后的新版 Epic 启动器，也就是数据放在 `%LOCALAPPDATA%\com.epicgames.eglv2` 的那一版；旧版启动器不支持。CouchSwitch 在那里读取启动器的安装记录和目录，图片取自启动器的图片文件夹（缺的才从 Epic 的服务器下载），并写入 Steam 文件夹里的 `userdata\<账号>\config\shortcuts.vdf` 和旁边的 `grid` 文件夹。Epic 没有公开这些文件的格式，启动器更新后可能会变。
-
-| 参数 | 作用 |
-| --- | --- |
-| `--epic-sync` / `--epic-remove` | 不管设置如何，把条目写进 Steam 一次，或把它们移除 |
-| `--epic-check` | 把在启动器数据和 Steam 里找到的内容写进日志 |
-| `--epic-launch <游戏>` | Steam 里的条目运行的就是它 |
-| `--epic-watch` | 持续保持条目最新，直到进程被结束；程序在后台做的就是这件事 |
-
-不需要启动器和 Steam 也能测试：运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Epic.Smoke.ps1`。它只在临时生成的文件夹里操作，程序可以保持运行。
 
 ## 用手柄开关补帧
 

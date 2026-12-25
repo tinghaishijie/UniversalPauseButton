@@ -1,5 +1,5 @@
 // EpicSteam.h
-// CouchSwitch - installed Epic Games Store games in Steam's library.
+// SteamShelf - installed Epic Games Store games in Steam's library.
 //
 // Steam can list programs that are not its own ("non-Steam games"). With this feature on,
 // every installed Epic game gets such an entry, with its pictures, and loses it again when

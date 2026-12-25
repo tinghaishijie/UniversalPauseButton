@@ -3,13 +3,13 @@
 
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 
-IDD_SETTINGS DIALOGEX 0, 0, 420, 362
+IDD_SETTINGS DIALOGEX 0, 0, 420, 344
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "CouchSwitch Settings"
 FONT 9, "Segoe UI"
 BEGIN
-    GROUPBOX "General", -1, 10, 8, 400, 200
+    GROUPBOX "General", -1, 10, 8, 400, 182
     CONTROL "Automatically pause on sleep and resume on wake", IDC_PAUSE_ON_SLEEP, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 23, 365, 13
     CONTROL "Start with Windows (current user sign-in)", IDC_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 41, 365, 13
     CONTROL "Show tray icon", IDC_TRAY_ICON, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 59, 170, 13
@@ -17,29 +17,28 @@ BEGIN
     CONTROL "Show debug console", IDC_DEBUG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 77, 170, 13
     CONTROL "Select button opens Steam menus", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
     CONTROL "Xbox button opens Game Bar only: hide it from Steam (restart Steam to apply)", IDC_STEAM_XBOX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 95, 365, 13
-    CONTROL "Show installed Epic Games Store games in Steam's library (restart Steam to see changes)", IDC_EPIC_STEAM, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 113, 385, 13
-    CONTROL "Enter Xbox Mode right away without confirmation or restart", IDC_XBOX_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 131, 365, 13
-    CONTROL "Hide the resting mouse pointer in Xbox Mode, unless Game Bar's Gamepad Cursor is on", IDC_HIDE_CURSOR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 149, 365, 13
-    CONTROL "Bluetooth controllers can wake the PC from sleep (asks for administrator rights)", IDC_BT_WAKE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 167, 365, 13
-    LTEXT "", IDC_BT_WAKE_STATUS, 32, 182, 353, 11
+    CONTROL "Enter Xbox Mode right away without confirmation or restart", IDC_XBOX_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 113, 365, 13
+    CONTROL "Hide the resting mouse pointer in Xbox Mode, unless Game Bar's Gamepad Cursor is on", IDC_HIDE_CURSOR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 131, 365, 13
+    CONTROL "Bluetooth controllers can wake the PC from sleep (asks for administrator rights)", IDC_BT_WAKE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 149, 365, 13
+    LTEXT "", IDC_BT_WAKE_STATUS, 32, 164, 353, 11
 
-    GROUPBOX "Pause shortcut and target", -1, 10, 215, 400, 92
-    LTEXT "Key:", -1, 20, 232, 25, 13
-    COMBOBOX IDC_PAUSE_KEY, 48, 229, 145, 150, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    CONTROL "Ctrl", IDC_MOD_CTRL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 205, 232, 44, 13
-    CONTROL "Shift", IDC_MOD_SHIFT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 253, 232, 48, 13
-    CONTROL "Alt", IDC_MOD_ALT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 305, 232, 40, 13
-    CONTROL "Win", IDC_MOD_WIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 349, 232, 45, 13
-    LTEXT "Process name:", -1, 20, 258, 80, 13
-    EDITTEXT IDC_PROCESS_NAME, 105, 255, 290, 16, ES_AUTOHSCROLL
-    LTEXT "Leave empty to pause the foreground app; otherwise enter e.g. game.exe.", -1, 20, 280, 375, 18
+    GROUPBOX "Pause shortcut and target", -1, 10, 197, 400, 92
+    LTEXT "Key:", -1, 20, 214, 25, 13
+    COMBOBOX IDC_PAUSE_KEY, 48, 211, 145, 150, CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    CONTROL "Ctrl", IDC_MOD_CTRL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 205, 214, 44, 13
+    CONTROL "Shift", IDC_MOD_SHIFT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 253, 214, 48, 13
+    CONTROL "Alt", IDC_MOD_ALT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 305, 214, 40, 13
+    CONTROL "Win", IDC_MOD_WIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 349, 214, 45, 13
+    LTEXT "Process name:", -1, 20, 240, 80, 13
+    EDITTEXT IDC_PROCESS_NAME, 105, 237, 290, 16, ES_AUTOHSCROLL
+    LTEXT "Leave empty to pause the foreground app; otherwise enter e.g. game.exe.", -1, 20, 262, 375, 18
 
-    LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 315, 392, 14
-    PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 339, 90, 16
-    PUSHBUTTON "Windows...", IDC_WINDOW_LAYOUT, 110, 339, 62, 16
-    DEFPUSHBUTTON "Save && close", IDOK, 178, 339, 86, 16
-    PUSHBUTTON "Cancel", IDCANCEL, 270, 339, 64, 16
-    PUSHBUTTON "Apply", IDC_APPLY, 340, 339, 64, 16
+    LTEXT "Changes take effect when saved. No restart required.", IDC_SETTINGS_STATUS, 14, 297, 392, 14
+    PUSHBUTTON "TV and display...", IDC_TV_SETTINGS, 14, 321, 90, 16
+    PUSHBUTTON "Windows...", IDC_WINDOW_LAYOUT, 110, 321, 62, 16
+    DEFPUSHBUTTON "Save && close", IDOK, 178, 321, 86, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 270, 321, 64, 16
+    PUSHBUTTON "Apply", IDC_APPLY, 340, 321, 64, 16
 END
 
 IDD_WINDOW_LAYOUT DIALOGEX 0, 0, 336, 292

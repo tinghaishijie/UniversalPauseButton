@@ -140,7 +140,7 @@ try {
 
     # Test settings: quiet app, unusual hotkey, auto-pause aimed at the stand-in.
     SetValue Debug 0; SetValue TrayIcon 0; SetValue WidgetPause 0; SetValue Autostart 0
-    SetValue EpicInSteam 0; SetValue LsTargetFollowsScreen 0
+    SetValue LsTargetFollowsScreen 0
     SetValue PauseKey 0x87; SetValue PauseKeyModifiers 7
     SetValue PauseOnSleep 1; SetValue ProcessNameToPause 'PauseTarget.exe'
 

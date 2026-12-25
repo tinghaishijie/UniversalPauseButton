@@ -147,7 +147,6 @@
     <ClCompile Include="BtWake.c" />
     <ClCompile Include="Cursor.c" />
     <ClCompile Include="Display.c" />
-    <ClCompile Include="EpicSteam.c" />
     <ClCompile Include="FrameGen.c" />
     <ClCompile Include="Main.c" />
     <ClCompile Include="Stream.c" />
@@ -160,7 +159,6 @@
     <ClInclude Include="BtWake.h" />
     <ClInclude Include="Cursor.h" />
     <ClInclude Include="Display.h" />
-    <ClInclude Include="EpicSteam.h" />
     <ClInclude Include="FrameGen.h" />
     <ClInclude Include="Main.h" />
     <ClInclude Include="Settings.h" />
