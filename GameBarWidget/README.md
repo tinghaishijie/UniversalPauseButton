@@ -1,7 +1,7 @@
 # CouchSwitch — Xbox Game Bar widget
 
 The [Xbox Game Bar](https://learn.microsoft.com/gaming/game-bar/) widget puts frame
-generation first, followed by Pause / Resume, the display switch and TV volume.
+generation first, followed by Pause / Resume, the display switch, TV volume and Sync game library.
 If Lossless Scaling is not installed, Pause becomes the first button. Game Bar
 widgets receive controller navigation in Xbox Mode. The keyboard pause hotkey
 also works independently of the widget.
@@ -19,7 +19,18 @@ main app's message loop toggles the pause state — exactly as if you had presse
 hotkey.
 
 **The main CouchSwitch app must be running** (with `WidgetPause` enabled, which
-is the default) for the widget to do anything.
+is the default) for the pause, display, volume and frame generation actions.
+
+## Sync game library
+
+The last button asks [SteamShelf](../SteamShelf/README.md) to check Epic installations,
+Chinese titles and automatic categories for both stores. SteamShelf must be running.
+It watches the widget's LocalState folder for the creation of an empty
+`steamshelf-<32 hex digits>.request` file and replies in `steamshelf.result` with
+the matching request ID and a status code. The widget checks for that reply only
+while a request is pending. No paths or commands are accepted from the request.
+The default sync is incremental. A separate confirmed full refresh is available
+from the SteamShelf tray menu.
 
 ## Prerequisites
 
@@ -266,7 +277,8 @@ been under the pointer its text colour no longer reaches the label. The optional
 
 Moving down from the Game Bar tabs lands on frame generation when available, otherwise on Pause.
 Down from frame generation moves to Pause, followed by the display switch, then Mute.
-Left and right move along the volume row. Game Bar gives the widget
+Left and right move along the volume row. Down from any volume control moves
+to Sync game library. Up returns to Mute. Game Bar gives the widget
 focus and then forwards the key press that caused the move (2 to 6 ms later), which
 used to carry the focus on to the second row; the widget drops that one key press.
 

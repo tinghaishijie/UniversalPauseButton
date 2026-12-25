@@ -1,10 +1,10 @@
-# Smoke test for "Epic games in Steam": runs CouchSwitch.exe's one-shot commands against a
+# Smoke test for "Epic games in Steam": runs EpicBridge.exe's one-shot commands against a
 # made-up Epic Games Launcher data folder and a made-up Steam folder. The real launcher and
 # the real Steam are not touched, no link is opened and nothing is downloaded.
 #
 # CouchSwitch may keep running: only one-shot commands are used.
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot 'bin\EpicBridge.exe')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -163,6 +163,15 @@ try {
 
     # ---- this program has moved --------------------------------------------------
     'Another copy of the program'
+    # A user rename and a tag on a managed entry must survive switching launchers.
+    $raw = [IO.File]::ReadAllBytes($Shortcuts)
+    $latin = [Text.Encoding]::GetEncoding(28591)
+    $oldTitle = $latin.GetString((VdfString 'AppName' $title))
+    $renamed = $latin.GetString((VdfString 'AppName' 'Custom title'))
+    $emptyTags = [string][char]0 + 'tags' + [char]0 + [char]8
+    $tagged = [string][char]0 + 'tags' + [char]0 + $latin.GetString((VdfString '0' 'My category')) + [char]8
+    $modified = $latin.GetString($raw).Replace($oldTitle, $renamed).Replace($emptyTags, $tagged)
+    [IO.File]::WriteAllBytes($Shortcuts, $latin.GetBytes($modified))
     $copy = Join-Path $Dir 'copy\CouchSwitch.exe'
     New-Item -ItemType Directory -Force -Path (Split-Path $copy) | Out-Null
     Copy-Item $Executable $copy
@@ -170,6 +179,8 @@ try {
     $moved = (ReadShortcuts $Shortcuts) | Where-Object { $_.LaunchOptions -eq '--epic-launch nsa:itema:AppA' }
     Check 'the entry now starts the copy' ($moved -and $moved.Exe -eq "`"$copy`"")
     Check 'and keeps its number, so its pictures still fit' ($moved -and $moved.appid -eq $alpha.appid)
+    Check 'migration preserves the custom title and tag' ($moved.AppName -eq 'Custom title' -and
+        $latin.GetString([IO.File]::ReadAllBytes($Shortcuts)).Contains($tagged))
     Check 'a pass from the first one puts it back' ((Run '--epic-sync') -eq 0 -and
         @((ReadShortcuts $Shortcuts) | Where-Object { $_.Exe -eq "`"$Executable`"" }).Count -eq 1)
 

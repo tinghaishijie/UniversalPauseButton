@@ -1,5 +1,5 @@
 // EpicSteam.c
-// CouchSwitch - installed Epic Games Store games in Steam's library.
+// SteamShelf - installed Epic Games Store games in Steam's library.
 //
 // What is where:
 //
@@ -45,7 +45,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "EpicSteam.h"
-#include "Tv.h"
+
+// Supplied by EpicBridge.
+void EpicLog(const wchar_t* Format, ...);
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shell32.lib")
@@ -774,7 +776,7 @@ static BOOL OpenEpicLink(const EPIC_GAME* Game)
 	}
 	if (FakeLinks())
 	{
-		TvLog(L"Test mode: would open %s", Link);
+		EpicLog(L"Test mode: would open %s", Link);
 		return(TRUE);
 	}
 	return((INT_PTR)ShellExecuteW(NULL, L"open", Link, NULL, NULL, SW_SHOWNORMAL) > 32);
@@ -1086,6 +1088,36 @@ static void BeginShortcut(BYTES* Out, int Index)
 	BytesText(Out, Name);
 }
 
+// ParseShortcuts already checked all boundaries. When migrating from CouchSwitch,
+// retain the user's title, artwork, tags, play time, flags and any future fields.
+static void RepointShortcut(BYTES* Out, const SHORTCUT* Shortcut, const char* Exe, const char* StartDir)
+{
+	const BYTE* Cursor = Shortcut->Body;
+	const BYTE* End = Cursor + Shortcut->BodySize;
+	BOOL HasExe = FALSE, HasDir = FALSE;
+	while (Cursor < End && *Cursor != VDF_END)
+	{
+		const BYTE* Field = Cursor;
+		BYTE Type = *Cursor++;
+		const char* Name = (const char*)Cursor;
+		Cursor = VdfSkipValue(VdfSkipName(Cursor, End), End, Type);
+		if (Type == VDF_STRING && _stricmp(Name, "Exe") == 0)
+		{
+			VdfString(Out, Name, Exe);
+			HasExe = TRUE;
+		}
+		else if (Type == VDF_STRING && _stricmp(Name, "StartDir") == 0)
+		{
+			VdfString(Out, Name, StartDir);
+			HasDir = TRUE;
+		}
+		else BytesAdd(Out, Field, (size_t)(Cursor - Field));
+	}
+	if (!HasExe) VdfString(Out, "Exe", Exe);
+	if (!HasDir) VdfString(Out, "StartDir", StartDir);
+	BytesByte(Out, VDF_END);
+}
+
 // ---- pictures for Steam -------------------------------------------------------
 
 static const wchar_t* gPictureTypes[] = { L"jpg", L"png", L"jpeg" };
@@ -1278,7 +1310,7 @@ static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, co
 	int Count = Data == NULL ? 0 : ParseShortcuts(Data, Size, Shortcuts, STEAM_MAX_SHORTCUTS);
 	if (Count < 0)
 	{
-		TvLog(L"Epic games in Steam: %s is not laid out as expected, so it is left alone.", Path);
+		EpicLog(L"Epic games in Steam: %s is not laid out as expected, so it is left alone.", Path);
 		Result = ERROR_INVALID_DATA;
 		goto Exit;
 	}
@@ -1304,7 +1336,7 @@ static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, co
 		if (Match == WantedCount)
 		{
 			// The game is no longer installed (or the feature was turned off).
-			DeletePictures(Config, Shortcut->AppId);
+			// Defer artwork cleanup until the file has been committed.
 			Removed++;
 			continue;
 		}
@@ -1319,7 +1351,7 @@ static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, co
 		else
 		{
 			// It starts another copy of this program, one that has moved or is gone.
-			BuildShortcut(&Out, &Wanted[Match], Exe, StartDir, Wanted[Match].AppId, Shortcut->LastPlayTime);
+			RepointShortcut(&Out, Shortcut, Exe, StartDir);
 			Updated++;
 		}
 	}
@@ -1342,9 +1374,23 @@ static DWORD SyncUser(const wchar_t* Config, WANTED* Wanted, int WantedCount, co
 
 	if (Added + Removed + Updated > 0 && (Data == NULL || Out.Size != Size || memcmp(Out.Data, Data, Size) != 0))
 	{
-		if (Data != NULL) CopyFileW(Path, Backup, FALSE);   // What the file was before this change.
+		if (Data != NULL && !CopyFileW(Path, Backup, FALSE))
+		{
+			Result = GetLastError();
+			goto Exit;
+		}
 		Result = WriteWholeFile(Path, Out.Data, Out.Size);
 		if (Result != ERROR_SUCCESS) goto Exit;
+		if (Removed > 0)
+		{
+			for (int i = 0; i < Count; i++)
+			{
+				if (!IsOurShortcut(&Shortcuts[i])) continue;
+				int j = 0;
+				while (j < WantedCount && Wanted[j].AppId != Shortcuts[i].AppId) j++;
+				if (j == WantedCount) DeletePictures(Config, Shortcuts[i].AppId);
+			}
+		}
 		Report->Changed = TRUE;
 		Report->Added += Added;
 		Report->Removed += Removed;
@@ -1453,26 +1499,26 @@ void EpicSteamLogReport(DWORD Result, const EPIC_SYNC_REPORT* Report, BOOL Show,
 	{
 		if (Always)
 		{
-			TvLog(L"Epic games in Steam: nothing done, %s was not found.",
+			EpicLog(L"Epic games in Steam: nothing done, %s was not found.",
 				Report->Users == 0 ? L"Steam (or an account that has signed in to it)" : L"the Epic Games Launcher's data");
 		}
 		return;
 	}
 	if (Result != ERROR_SUCCESS)
 	{
-		TvLog(L"Epic games in Steam: failed with error %lu.", Result);
+		EpicLog(L"Epic games in Steam: failed with error %lu.", Result);
 		return;
 	}
 	if (!Report->Changed && !Always) return;
 	if (Show)
 	{
-		TvLog(L"Epic games in Steam: %d installed; %d entries added, %d removed, %d repointed in %d Steam account(s).%s",
+		EpicLog(L"Epic games in Steam: %d installed; %d entries added, %d removed, %d repointed in %d Steam account(s).%s",
 			Report->Installed, Report->Added, Report->Removed, Report->Updated, Report->Users,
 			Report->SteamRunning ? L" Steam shows the change after it restarts." : L"");
 	}
 	else
 	{
-		TvLog(L"Epic games in Steam: turned off, %d entries removed.%s", Report->Removed,
+		EpicLog(L"Epic games in Steam: turned off, %d entries removed.%s", Report->Removed,
 			Report->SteamRunning ? L" Steam shows the change after it restarts." : L"");
 	}
 }
@@ -1661,7 +1707,7 @@ static void BringGameToFront(EPIC_RUN* Run, const DWORD* Ids, int Count)
 		Run->Fronted = TRUE;
 		if (SetForegroundWindow(Find.Window))
 		{
-			TvLog(L"Epic games in Steam: brought %s in front of Steam.", Run->Title);
+			EpicLog(L"Epic games in Steam: brought %s in front of Steam.", Run->Title);
 		}
 	}
 }
@@ -1728,7 +1774,7 @@ int EpicSteamLaunch(const wchar_t* Key)
 	if (Found < 0)
 	{
 		// Steam still lists a game that has been uninstalled since it started.
-		TvLog(L"Epic games in Steam: %S is not installed (error %lu).", Wanted, Result);
+		EpicLog(L"Epic games in Steam: %S is not installed (error %lu).", Wanted, Result);
 		LibraryFree(&Library);
 		return(1);
 	}
@@ -1737,22 +1783,22 @@ int EpicSteamLaunch(const wchar_t* Key)
 	LibraryFree(&Library);
 	if (!Opened)
 	{
-		TvLog(L"Epic games in Steam: could not ask the Epic Games Launcher to start %s.", Run.Title);
+		EpicLog(L"Epic games in Steam: could not ask the Epic Games Launcher to start %s.", Run.Title);
 		return(1);
 	}
-	TvLog(L"Epic games in Steam: asked the Epic Games Launcher to start %s.", Run.Title);
+	EpicLog(L"Epic games in Steam: asked the Epic Games Launcher to start %s.", Run.Title);
 	for (;;)
 	{
 		Sleep(RUN_POLL_MS);
 		RUN_STATE State = RunPoll(&Run);
 		if (State == RUN_ENDED)
 		{
-			TvLog(L"Epic games in Steam: %s has ended.", Run.Title);
+			EpicLog(L"Epic games in Steam: %s has ended.", Run.Title);
 			return(0);
 		}
 		if (State == RUN_NEVER_STARTED)
 		{
-			TvLog(L"Epic games in Steam: %s did not start, giving up.", Run.Title);
+			EpicLog(L"Epic games in Steam: %s did not start, giving up.", Run.Title);
 			return(1);
 		}
 	}

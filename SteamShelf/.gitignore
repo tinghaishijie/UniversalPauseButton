@@ -1,0 +1,5 @@
+# Local overrides, backups and generated metadata can contain a user's library.
+/titles.json
+/titles.json.bak
+/titles.json.tmp
+/automatic.json*

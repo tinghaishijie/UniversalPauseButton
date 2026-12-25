@@ -118,8 +118,9 @@
              the buttons stay fully readable. -->
         <Border x:Name="BackgroundLayer" />
 
-        <Grid Padding="24,8,24,20" RowSpacing="16" XYFocusKeyboardNavigation="Enabled">
+        <Grid x:Name="ActionRows" Padding="24,8,24,20" RowSpacing="16" XYFocusKeyboardNavigation="Enabled">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -127,7 +128,7 @@
             </Grid.RowDefinitions>
 
             <!-- Collapsing frame generation also removes its spacing. -->
-            <StackPanel Grid.Row="0" Spacing="16">
+            <StackPanel x:Name="FirstRows" Grid.Row="0" Spacing="16">
                 <!-- Lossless Scaling (frame generation and scaling) on or off for the game in
                      front. The app presses Lossless Scaling's own shortcut, once Game Bar is
                      out of the way. Only shown when Lossless Scaling is installed. -->
@@ -189,7 +190,14 @@
                 </RepeatButton>
             </Grid>
 
-            <TextBlock x:Name="StatusText" Grid.Row="3"
+            <Button x:Name="SyncButton" Grid.Row="3" Style="{StaticResource RowButton}" Click="SyncButton_Click">
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <FontIcon Style="{StaticResource RowIcon}" Glyph="&#xE895;" />
+                    <TextBlock x:Name="SyncText" Text="Sync game library" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+
+            <TextBlock x:Name="StatusText" Grid.Row="4"
                        FontSize="15"
                        Foreground="{ThemeResource SecondaryText}"
                        TextWrapping="Wrap"
