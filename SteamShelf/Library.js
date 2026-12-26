@@ -1,28 +1,40 @@
 // Executed only in Steam's SharedJSContext. All changes live in this renderer.
-(async function steamShelf(config) {
+(async function steamShelf(config, changedIds) {
     const key = "__steamShelf";
     if (!config) {
         window[key]?.stop();
         return "已还原 Steam 界面";
     }
     const { appStore: apps, collectionStore: store, appDetailsStore: details } = window;
-    const games = store?.GetCollectionForAppType(1)?.allApps;
+    let games = store?.GetCollectionForAppType(1)?.allApps;
     if (!apps || !games?.length || !details) throw Error("等待 Steam 加载游戏库");
-    if (window[key]?.store !== store || !window[key]?.records || config.force) window[key]?.stop();
+    // A previous tray build can leave an older renderer state without a listener.
+    if (window[key]?.store !== store || !window[key]?.options || config.force) window[key]?.stop();
     const previous = window[key];
 
     // A shortcut's name and executable can both change. Identify the launcher by its options.
-    const epic = new Map();
-    const shortcutGames = games.filter(a => a.BIsShortcut());
-    const items = await Promise.all(shortcutGames.map(async a => {
-        const old = previous?.shortcuts.get(a);
-        if (old !== undefined && !config.shortcutsChanged) return old;
-        const d = await details.RequestAppDetails(a.appid);
-        const match = /^--epic-launch [^:\s]+:([^:\s]+):[^:\s]+$/.exec(d?.strLaunchOptions);
-        return match?.[1] || null;
-    }));
-    items.forEach((item, i) => { if (item) epic.set(shortcutGames[i].appid, item); });
-    if (store !== window.collectionStore) throw Error("Steam 正在切换账号");
+    let epic, shortcuts;
+    if (changedIds) {
+        // Native Steam events never need shortcut details or network lookups.
+        epic = previous.epic;
+        shortcuts = previous.shortcuts;
+        games = games.filter(a => changedIds.has(a.appid));
+    } else {
+        epic = new Map();
+        const shortcutGames = games.filter(a => a.BIsShortcut());
+        const items = await Promise.all(shortcutGames.map(async a => {
+            const old = previous?.shortcuts.get(a);
+            if (old !== undefined && !config.shortcutsChanged) return old;
+            const d = await details.RequestAppDetails(a.appid);
+            const match = /^--epic-launch [^:\s]+:([^:\s]+):[^:\s]+$/.exec(d?.strLaunchOptions);
+            return match?.[1] || null;
+        }));
+        items.forEach((item, i) => { if (item) epic.set(shortcutGames[i].appid, item); });
+        shortcuts = new Map(shortcutGames.map((a,i) => [a,items[i]]));
+        if (store !== window.collectionStore) throw Error("Steam 正在切换账号");
+        // Steam may have replaced a game while we awaited shortcut details.
+        games = store.GetCollectionForAppType(1).allApps;
+    }
 
     const rules = [
         ["竞速与体育", [699,701,1644,4102,37799]],
@@ -46,7 +58,9 @@
 
     // Compare cheap inputs by AppID. Reuse the original row and its classification
     // even when Steam changes the order of the overview list.
-    const records = new Map(), changed = [], removed = [];
+    const records = changedIds ? new Map(previous.records) : new Map();
+    if (changedIds) for (const id of changedIds) records.delete(id);
+    const changed = [], removed = [];
     for (const a of games) {
         const id = a.appid;
         if (a.BIsShortcut() && !epic.has(id)) continue;
@@ -57,7 +71,8 @@
         const original = translated ? old.original : a.display_name;
         const visible = store.BIsVisible(a);
         const tags = Array.from(a.GetStoreTags?.() || []);
-        const stamp = JSON.stringify([k, original, visible, tags, entry, cached?.Name, cached?.Genre,
+        const installed = !!a.local_per_client_data?.installed;
+        const stamp = JSON.stringify([k, original, visible, installed, tags, entry, cached?.Name, cached?.Genre,
             config.chinese, config.categorize, a.has_custom_sort_as]);
         if (old?.a === a && stamp === old.stamp && (!old.applied || translated)) {
             records.set(id, old);
@@ -72,7 +87,7 @@
         const needName = queryName && !title;
         const needGenre = queryGenre && !cached?.Genre;
         const row = {
-            a, stamp, original, title, visible, applied: !!(config.chinese && title && title !== original),
+            a, stamp, original, title, visible, installed, applied: !!(config.chinese && title && title !== original),
             labels: visible && config.categorize ? [...new Set([
                 ...(epic.has(id) ? ["Epic 游戏"] : []), entry?.[1] || autoGenre
             ])] : [],
@@ -125,7 +140,8 @@
         const redraw = changed.length || deleted || state.installed !== config.installed;
         state.installed = config.installed;
         state.epic = epic;
-        state.shortcuts = new Map(shortcutGames.map((a,i) => [a,items[i]]));
+        state.shortcuts = shortcuts;
+        if (!changedIds) state.options = {...config, force:false, report:false, shortcutsChanged:false};
         state.records = records;
         state.catalog = [];
         const pending = [];
@@ -166,11 +182,21 @@
             return object[symbol]?.values_?.get(name);
         }
         const sample = store.GetCollection("local-install");
-        const observable = value(games[0], "mru_index");
+        // Steam can supply lightweight game overviews until their details are
+        // loaded. Use a store observable, or any hydrated game on older clients.
+        function signalSource() {
+            const map = value(apps, "m_mapApps");
+            if (typeof map?.reportChanged === "function") return map;
+            for (const game of games) {
+                const index = value(game, "mru_index");
+                if (typeof index?.reportChanged === "function") return index;
+            }
+        }
+        const observable = signalSource();
         const computed = ["localGamesCollection","allGamesCollection","userCollections","recentAppCollectionMap"]
             .map(k => value(store,k));
         const refresh = [value(apps,"allApps"), ...computed];
-        if (!sample?.SetApps || !observable?.reportChanged ||
+        if (!sample?.SetApps || !observable ||
             refresh.some(v => typeof v?.derivation !== "function" || !v.observers_)) {
             throw Error("当前 Steam 版本不兼容，未应用修改");
         }
@@ -219,6 +245,66 @@
             undo.push(() => { if (v.derivation === wrap) v.derivation = original; });
             v.derivation = wrap;
         });
+        // Steam publishes both replacement objects and in-place changes here.
+        // Keep its handler intact and coalesce completed changes into one batch.
+        const original = store.OnAppOverviewChange;
+        const own = Object.getOwnPropertyDescriptor(store, "OnAppOverviewChange");
+        if (typeof original === "function" && (own ? own.writable : Object.isExtensible(store))) {
+            const queued = new Set(), busy = new Set();
+            let timer;
+            function flush() {
+                timer = undefined;
+                if (!queued.size || window[key] !== data || window.collectionStore !== store ||
+                    window.appStore !== apps) return;
+                const ids = new Set(queued);
+                queued.clear();
+                steamShelf(data.options, ids).catch(error => console.warn("SteamShelf", error));
+            }
+            function enqueue(changes = [], deleted = []) {
+                let schedule = false;
+                for (const a of changes) {
+                    const id = a.appid, row = data.records.get(id);
+                    if (a.BIsShortcut() || (!row && a.app_type !== 1)) continue;
+                    const local = a.local_per_client_data;
+                    // Uninstalling, installing, validating, updating, downloading.
+                    if ([2,3,5,6,7].includes(local?.display_status)) {
+                        busy.add(id);
+                        queued.delete(id);
+                        continue;
+                    }
+                    if (busy.delete(id) || !row || row.a !== a || row.installed !== !!local?.installed ||
+                        (row.applied && row.title !== a.display_name)) {
+                        queued.add(id);
+                        schedule = true;
+                    }
+                }
+                for (const id of deleted) {
+                    busy.delete(id);
+                    if (!data.records.has(id) || data.epic.has(id)) continue;
+                    queued.add(id);
+                    schedule = true;
+                }
+                if (schedule) {
+                    clearTimeout(timer);
+                    timer = setTimeout(flush, 3000);
+                }
+            }
+            function onChange(changes, deleted) {
+                const result = original.apply(this, arguments);
+                try { enqueue(changes, deleted); }
+                catch (error) { console.warn("SteamShelf", error); }
+                return result;
+            }
+            store.OnAppOverviewChange = onChange;
+            undo.push(() => {
+                clearTimeout(timer);
+                queued.clear();
+                busy.clear();
+                if (store.OnAppOverviewChange !== onChange) return;
+                if (own) store.OnAppOverviewChange = original;
+                else delete store.OnAppOverviewChange;
+            });
+        }
         return data;
     }
 })
