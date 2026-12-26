@@ -12,9 +12,13 @@ Epic sync is enabled by default for local Steam accounts. It uses the newer Epic
 
 Online lookup is on by default. It uses public game IDs or catalog names with Steam, Wikidata and MyMemory. Turn off **联网补全新游戏译名和类型** in the tray menu to disable these lookups. Personal title overrides live in `titles.json` and automatic metadata stays under `%LOCALAPPDATA%\SteamShelf`.
 
+SteamShelf listens for Steam library changes while connected. It batches completed installs, removals and updates after three quiet seconds and reapplies cached names and categories. This step skips download progress, online lookups and Epic shortcut sync. Use manual sync for missing translations or if a Steam update disables the listener.
+
 ## 日常使用
 
 将整个文件夹放在固定位置，运行 `SteamShelf.exe`。托盘图标是深蓝底的三本书。左键点击图标或再次运行程序可以打开游戏列表。右键可以分别开关中文名、分类、大屏补全和独立同步，也可勾选登录 Windows 时启动。
+
+**自动恢复中文名**。连接 Steam 后，SteamShelf 会监听游戏库条目变化。安装、卸载或更新完成后，连续 3 秒没有新的相关变化，就合并处理受影响的游戏，按本地词表和缓存恢复中文名及分类。下载进度不会触发同步。这个过程不轮询、不联网查询，也不改动 Epic 快捷方式。如果新游戏还没有译名，或 Steam 升级后监听失效，可以手动同步。
 
 **日常增量同步**。按 Win + G 或手柄 Xbox 键，打开 CouchSwitch 小组件，按音量控制下方的“同步游戏库”。也可以在 SteamShelf 托盘菜单选择“同步游戏库（增量）”，或运行 `SteamShelf.exe --refresh`。三个入口按当前开关一起检查 Epic 安装、Steam 和 Epic 中文名、类型合集以及大屏显示。SteamShelf 需要在运行。建议先装 CouchSwitch 小组件 1.7.6.0 或更高版本，若后装小组件，请重新启动 SteamShelf 以连接它。
 

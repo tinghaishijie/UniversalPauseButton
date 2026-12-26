@@ -56,8 +56,20 @@ const window = {appStore:apps,collectionStore:store,appDetailsStore:{
             "--epic-launch ns:gardenitem:app" : "my --epic-launch x:y:z"};
     }
 }};
-// Manual mode must not install a refresh or rollback timer in the renderer.
-const apply = vm.runInNewContext(source, {window});
+// Only one-shot timers are available. Advancing the clock never sleeps.
+const timers = new Map();
+let now = 0, nextTimer = 0;
+function advance(ms) {
+    now += ms;
+    for (const [id, task] of timers) if (task.at <= now) {
+        timers.delete(id);
+        task.fn();
+    }
+}
+const apply = vm.runInNewContext(source, {window, console,
+    setTimeout(fn, ms) { timers.set(++nextTimer, {fn, at:now + ms}); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); }
+});
 const config = {titles:{255710:["城市：天际线"], gardenitem:["天空花园","动作冒险"]},
     chinese:true,categorize:true,installed:true};
 (async () => {
@@ -142,6 +154,82 @@ const config = {titles:{255710:["城市：天际线"], gardenitem:["天空花园
     assert.deepEqual(store.userCollections,[personal]);
     assert.equal(epic.display_name,"Sky Garden");
     assert.equal(native.display_name,"Cities: Skylines");
+    // The callback may be inherited. Preserve its receiver, return value and lifetime.
+    let calls = 0;
+    const handler = function () { assert.equal(this,store); return ++calls; };
+    Object.setPrototypeOf(store, {OnAppOverviewChange:handler});
+    const portal = game(620, "Portal 2", [1664]);
+    portal.app_type = 1;
+    portal.local_per_client_data.installed = false;
+    list.push(portal);
+    const titles = {...config.titles,620:["传送门2"]};
+    await apply({...config,titles,force:true});
+    const state = window.__steamShelf;
+    const reads = detailReads, initial = notifications;
+    assert.equal(portal.display_name,"传送门2");
+    assert.equal(timers.size,0);
+    const replacement = game(620,"Portal 2",[1664]);
+    list[list.length-1] = replacement;
+    for (const status of [7,7,6,5,3]) {
+        replacement.local_per_client_data.display_status = status;
+        assert.equal(store.OnAppOverviewChange([replacement],[]), calls);
+        advance(4000);
+        assert.equal(timers.size,0);
+    }
+    replacement.local_per_client_data.display_status = 11;
+    store.OnAppOverviewChange([replacement],[]);
+    advance(2500);
+    native.display_name = "Cities: Skylines";
+    store.OnAppOverviewChange([native],[]);
+    assert.equal(timers.size,1);
+    advance(2999);
+    assert.equal(replacement.display_name,"Portal 2");
+    advance(1);
+    assert.equal(replacement.display_name,"传送门2");
+    assert.equal(native.display_name,"城市：天际线");
+    assert.equal(native.sort_as,"Cities: Skylines");
+    assert.equal(state.delta.updated,2);
+    assert.equal(window.__steamShelf,state);
+    assert.equal(detailReads,reads);
+    assert.equal(notifications,initial+1);
+    store.OnAppOverviewChange([replacement,tool,epic],[]);
+    assert.equal(timers.size,0);
+    // Uninstalling and updating can mutate the same object.
+    for (const status of [2,6]) {
+        replacement.display_name = "Portal 2";
+        replacement.local_per_client_data.display_status = status;
+        store.OnAppOverviewChange([replacement],[]);
+        assert.equal(timers.size,0);
+        replacement.local_per_client_data = {installed:status===6,display_status:status===6?11:9};
+        store.OnAppOverviewChange([replacement],[]);
+        advance(3000);
+        assert.equal(replacement.display_name,"传送门2");
+        assert.equal(state.delta.updated,1);
+    }
+    list.pop();
+    store.OnAppOverviewChange([], [620]);
+    advance(3000);
+    assert.equal(state.records.has(620),false);
+    assert.equal(replacement.display_name,"Portal 2");
+    list.push(portal);
+    store.OnAppOverviewChange([portal],[]);
+    advance(3000);
+    assert.equal(portal.display_name,"传送门2");
+    portal.display_name = "Portal 2";
+    store.OnAppOverviewChange([portal],[]);
+    await apply({...config,titles,chinese:false});
+    advance(3000);
+    assert.equal(portal.display_name,"Portal 2");
+    await apply({...config,titles});
+    portal.display_name = "Portal 2";
+    store.OnAppOverviewChange([portal],[]);
+    assert.equal(timers.size,1);
+    await apply(null);
+    assert.equal(timers.size,0);
+    assert.equal(store.OnAppOverviewChange,handler);
+    assert.equal(Object.hasOwn(store,"OnAppOverviewChange"),false);
+    assert.equal(portal.sort_as,"Portal 2");
+    list.pop();
     // Steam can initially give us lightweight overviews for most or all games.
     // The first game in the list need not have any MobX fields.
     for (const item of list) item[symbol].values_.delete("mru_index");
