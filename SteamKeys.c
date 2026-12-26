@@ -58,6 +58,7 @@ typedef enum _FOREGROUND_KIND
 } FOREGROUND_KIND;
 
 static volatile LONG gEnabled = 0;
+static volatile LONG gSelectWatching = FALSE;   // Published by the Select worker only.
 static HANDLE gSelectChanged;    // Auto-reset. Created once on the main thread.
 static volatile LONG PictureSleeping;
 static XINPUT_GET_STATE gGetState = NULL;
@@ -198,7 +199,8 @@ static FOREGROUND_KIND ClassifyForeground(void)
 		if (_wcsicmp(Fake, L"gamebar") == 0) return(FOREGROUND_IGNORED);
 		return(FOREGROUND_OTHER);
 	}
-	return(ClassifyWindow(GetForegroundWindow()));
+	HWND Window = GetForegroundWindow();
+	return(Window && !IsIconic(Window) ? ClassifyWindow(Window) : FOREGROUND_NONE);
 }
 
 // Used by the --steam-check diagnostic only.
@@ -726,7 +728,9 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 		{
 			WasDown = FALSE;
 			Armed = FALSE;
-			if (!SelectActive())
+			BOOL Watch = SelectActive();
+			InterlockedExchange(&gSelectWatching, Watch);
+			if (!Watch)
 			{
 				RawStop();
 				if (gRawWindow != NULL)
@@ -1156,6 +1160,15 @@ static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
 	Sync->Due = GetTickCount64() + 2000;
 }
 
+// A foreground event can precede Steam making the window visible, or
+// GetForegroundWindow can briefly be NULL during a handoff. Reuse the
+// existing window check. A needless wake would cancel a held Select.
+static void ReconcileSelectFocus(BOOL InFront)
+{
+	if (gEnabled && !PictureSleeping && gSelectWatching != InFront)
+		SteamKeysForegroundChanged();   // The worker verifies focus again.
+}
+
 static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 {
 	SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1182,9 +1195,13 @@ static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 		PictureTransition(&Sync, Xbox, PictureSleeping ? PICTURE_PAUSE : Signal, Tick);
 		if (PictureSleeping || AwaitingResume) continue;
 		SyncPicture(&Sync, Tick);
-		if (!Xbox) continue;
+		if (!Xbox && !gEnabled) continue;
 		HWND Window = GetForegroundWindow();
-		if (ClassifyWindow(Window) != FOREGROUND_BIG_PICTURE || IsIconic(Window)) continue;
+		// Ignore transient gaps here. The foreground hook handles focus loss.
+		if (!Window) continue;
+		BOOL InFront = !IsIconic(Window) && ClassifyWindow(Window) == FOREGROUND_BIG_PICTURE;
+		ReconcileSelectFocus(InFront);
+		if (!Xbox || !InFront) continue;
 		PICTURE_BOUNDS B;
 		if (!PictureBounds(Window, &B)) continue;
 		if (PictureFits(&B))

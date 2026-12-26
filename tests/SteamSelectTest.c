@@ -135,6 +135,32 @@ int main(void)
 	SteamKeysEnable(FALSE);
 	ExpectIdle();
 	assert(Menu == 2 && Quick == 1);
-	puts("PASS: short, long, chord, hold across focus, no background reads, suspend, settings");
+
+	// A foreground event arrived too early. Steam becomes recognizable
+	// without sending another event. The existing window check must recover.
+	Focus(L"desktop");
+	SteamKeysEnable(TRUE);
+	ExpectIdle();
+	assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_FOREGROUND", L"bigpicture"));
+	ReconcileSelectFocus(TRUE);
+	ExpectActive();
+	Hold(XINPUT_GAMEPAD_BACK, 120);
+	assert(Menu == 3 && Quick == 1);
+	InterlockedExchange(&Buttons, XINPUT_GAMEPAD_BACK);
+	Sleep(280);
+	ReconcileSelectFocus(TRUE);  // Stable focus must not cancel a long hold.
+	Sleep(420);
+	InterlockedExchange(&Buttons, 0);
+	Sleep(150);
+	assert(Menu == 3 && Quick == 2);
+
+	assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_FOREGROUND", L"game"));
+	ReconcileSelectFocus(FALSE);
+	ExpectIdle();
+	SteamKeysEnable(FALSE);
+	assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_FOREGROUND", L"bigpicture"));
+	ReconcileSelectFocus(TRUE);
+	ExpectIdle();
+	puts("PASS: short, long, chord, hold across focus, idle, suspend, settings, missed focus recovery");
 	return 0;
 }
