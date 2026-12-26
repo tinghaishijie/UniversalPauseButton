@@ -142,5 +142,21 @@ const config = {titles:{255710:["城市：天际线"], gardenitem:["天空花园
     assert.deepEqual(store.userCollections,[personal]);
     assert.equal(epic.display_name,"Sky Garden");
     assert.equal(native.display_name,"Cities: Skylines");
+    // Steam can initially give us lightweight overviews for most or all games.
+    // The first game in the list need not have any MobX fields.
+    for (const item of list) item[symbol].values_.delete("mru_index");
+    unknown[symbol].values_.set("mru_index", new Signal());
+    await apply(config);
+    assert.equal(native.display_name,"城市：天际线");
+    await apply(null);
+    unknown[symbol].values_.delete("mru_index");
+    apps[symbol].values_.set("m_mapApps", new Signal());
+    await apply(config);
+    assert.equal(native.display_name,"城市：天际线");
+    await apply(null);
+    apps[symbol].values_.delete("m_mapApps");
+    await assert.rejects(apply(config), /不兼容/);
+    assert.equal(window.__steamShelf,undefined);
+    assert.equal(native.display_name,"Cities: Skylines");
     console.log("SteamShelf library tests passed");
 })();

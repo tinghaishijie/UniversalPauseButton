@@ -166,11 +166,21 @@
             return object[symbol]?.values_?.get(name);
         }
         const sample = store.GetCollection("local-install");
-        const observable = value(games[0], "mru_index");
+        // Steam can supply lightweight game overviews until their details are
+        // loaded. Use a store observable, or any hydrated game on older clients.
+        function signalSource() {
+            const map = value(apps, "m_mapApps");
+            if (typeof map?.reportChanged === "function") return map;
+            for (const game of games) {
+                const index = value(game, "mru_index");
+                if (typeof index?.reportChanged === "function") return index;
+            }
+        }
+        const observable = signalSource();
         const computed = ["localGamesCollection","allGamesCollection","userCollections","recentAppCollectionMap"]
             .map(k => value(store,k));
         const refresh = [value(apps,"allApps"), ...computed];
-        if (!sample?.SetApps || !observable?.reportChanged ||
+        if (!sample?.SetApps || !observable ||
             refresh.some(v => typeof v?.derivation !== "function" || !v.observers_)) {
             throw Error("当前 Steam 版本不兼容，未应用修改");
         }
