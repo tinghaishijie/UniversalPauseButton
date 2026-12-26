@@ -1,0 +1,140 @@
+// cl /nologo /Gy /I. tests\SteamSelectTest.c user32.lib advapi32.lib shell32.lib /link /OPT:REF
+// Exercise the real worker with simulated input, focus changes and shortcut output.
+#ifdef NDEBUG
+#error Build this test with assertions enabled.
+#endif
+#include <Windows.h>
+#include <Xinput.h>
+#include <assert.h>
+#include <stdio.h>
+
+static volatile LONG Reads, Buttons, Registered, Menu, Quick, IdleWaits;
+
+static DWORD WINAPI Pad(DWORD Slot, XINPUT_STATE* State)
+{
+	if (Slot) return ERROR_DEVICE_NOT_CONNECTED;
+	State->Gamepad.wButtons = (WORD)Buttons;
+	InterlockedIncrement(&Reads);
+	return ERROR_SUCCESS;
+}
+
+static BOOL Registration(PCRAWINPUTDEVICE Devices, UINT Count, UINT Size)
+{
+	assert(Count == 2 && Size == sizeof(*Devices));
+	InterlockedExchange(&Registered, (Devices[0].dwFlags & RIDEV_REMOVE) == 0);
+	return TRUE;
+}
+
+static UINT Shortcut(UINT Count, LPINPUT Inputs, int Size)
+{
+	assert(Count == 2 && Size == sizeof(*Inputs));
+	if (!(Inputs[0].ki.dwFlags & KEYEVENTF_KEYUP))
+	{
+		assert(Inputs[0].ki.wVk == VK_CONTROL);
+		assert(Inputs[1].ki.wVk == '1' || Inputs[1].ki.wVk == '2');
+		InterlockedIncrement(Inputs[1].ki.wVk == '1' ? &Menu : &Quick);
+	}
+	return Count;
+}
+
+static DWORD TestWait(HANDLE Event, DWORD Timeout)
+{
+	if (Timeout == INFINITE) InterlockedIncrement(&IdleWaits);
+	return WaitForSingleObject(Event, Timeout);
+}
+
+#define RegisterRawInputDevices Registration
+#define SendInput Shortcut
+#define WaitForSingleObject TestWait
+#include "../SteamKeys.c"
+
+void TvLog(const wchar_t* Format, ...) { (void)Format; }
+BOOL XboxModeQuery(void) { abort(); }
+BOOL XboxModeAvailable(void) { abort(); }
+int DisplayFakeMode(void) { return 1; }
+BOOL TvStreamHookIsSet(void) { abort(); }
+BOOL StreamPending(void) { abort(); }
+
+static void Focus(const wchar_t* Target)
+{
+	assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_FOREGROUND", Target));
+	SteamKeysForegroundChanged();
+}
+
+static void ExpectActive(void)
+{
+	LONG Before = Reads;
+	for (int i = 0; i < 200 && Reads < Before + 3; ++i) Sleep(10);
+	assert(Registered && Reads >= Before + 3);
+}
+
+static void ExpectIdle(void)
+{
+	for (int i = 0; i < 200 && (Registered || !IdleWaits); ++i) Sleep(10);
+	assert(!Registered && IdleWaits);
+	LONG Before = Reads;
+	Sleep(350);
+	assert(!Registered && Reads == Before);
+}
+
+static void Hold(WORD Value, DWORD Duration)
+{
+	InterlockedExchange(&Buttons, Value);
+	Sleep(Duration);
+	InterlockedExchange(&Buttons, 0);
+	Sleep(150);
+}
+
+int main(void)
+{
+	SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_PAD", NULL);
+	gGetState = Pad;
+	Focus(L"game");
+	SteamKeysEnable(TRUE);
+	ExpectIdle();
+	Hold(XINPUT_GAMEPAD_BACK, 650);
+	assert(!Reads && !Menu && !Quick);
+
+	Focus(L"bigpicture");
+	ExpectActive();
+	Hold(XINPUT_GAMEPAD_BACK, 120);
+	assert(Menu == 1 && !Quick);
+	Hold(XINPUT_GAMEPAD_BACK, 700);
+	assert(Menu == 1 && Quick == 1);
+	Hold(XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_A, 650);
+	assert(Menu == 1 && Quick == 1);
+
+	// Leave midway through a hold, then return without releasing it.
+	InterlockedExchange(&Buttons, XINPUT_GAMEPAD_BACK);
+	Sleep(100);
+	Focus(L"game");
+	ExpectIdle();
+	Focus(L"bigpicture");
+	ExpectActive();
+	Sleep(650);
+	InterlockedExchange(&Buttons, 0);
+	Sleep(150);
+	assert(Menu == 1 && Quick == 1);
+	Hold(XINPUT_GAMEPAD_BACK, 120);
+	assert(Menu == 2 && Quick == 1);
+
+	Focus(L"gamebar");
+	ExpectIdle();
+	Focus(L"desktop");
+	ExpectIdle();
+	Focus(L"bigpicture");
+	ExpectActive();
+	SteamPictureSuspend(TRUE);
+	ExpectIdle();
+	SteamPictureSuspend(FALSE);
+	ExpectActive();
+	SteamKeysEnable(FALSE);
+	ExpectIdle();
+	SteamKeysEnable(TRUE);
+	ExpectActive();
+	SteamKeysEnable(FALSE);
+	ExpectIdle();
+	assert(Menu == 2 && Quick == 1);
+	puts("PASS: short, long, chord, hold across focus, no background reads, suspend, settings");
+	return 0;
+}

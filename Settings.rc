@@ -15,7 +15,7 @@ BEGIN
     CONTROL "Show tray icon", IDC_TRAY_ICON, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 59, 170, 13
     CONTROL "Enable Game Bar widget", IDC_WIDGET_PAUSE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 59, 180, 13
     CONTROL "Show debug console", IDC_DEBUG, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 77, 170, 13
-    CONTROL "Select button opens Steam menus", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
+    CONTROL "Select opens menus in Big Picture only", IDC_STEAM_SELECT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 215, 77, 180, 13
     CONTROL "Xbox button opens Game Bar only: hide it from Steam (restart Steam to apply)", IDC_STEAM_XBOX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 95, 365, 13
     CONTROL "Enter Xbox Mode right away without confirmation or restart", IDC_XBOX_RESTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 113, 365, 13
     CONTROL "Hide the resting mouse pointer in Xbox Mode, unless Game Bar's Gamepad Cursor is on", IDC_HIDE_CURSOR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 131, 365, 13

@@ -5,10 +5,10 @@
 
 #include <Windows.h>
 
-// Starts the background thread that watches the controller. Safe to call once.
-BOOL SteamKeysStart(void);
+// Tell the listener to recheck focus. It only reads Select in Big Picture.
+void SteamKeysForegroundChanged(void);
 
-// Turns the feature on or off at run time (the thread idles while it is off).
+// Turns the feature on or off at run time.
 void SteamKeysEnable(BOOL Enabled);
 
 // Which controller slots are occupied right now, one bit per slot. Works whether or not the

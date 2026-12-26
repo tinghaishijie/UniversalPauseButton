@@ -9,13 +9,12 @@
 //     Ctrl+1  Steam menu (left)        Ctrl+2  Quick Access Menu (right)
 //
 //     Big Picture's own screens in front:   short press -> Ctrl+1, long press -> Ctrl+2
-//     anything else in front (a game):                         long press -> Ctrl+1
-//
-// A short press in a game is left alone, because games use that button themselves.
+// Games, Game Bar and other windows receive Select normally. The listener waits
+// for foreground changes without polling or subscribing to Raw Input there.
 // The button is read from a background thread, in two ways at once: by polling XInput,
 // and from the controller's Raw Input reports. XInput alone is not enough: in Xbox Mode
 // Windows hands a background program a controller with every button released (see "Raw
-// Input" below). The press cannot be hidden from the game, so a long press also reaches it.
+// Input" below).
 
 #ifndef UNICODE
 #define UNICODE
@@ -59,7 +58,8 @@ typedef enum _FOREGROUND_KIND
 } FOREGROUND_KIND;
 
 static volatile LONG gEnabled = 0;
-static volatile LONG gStarted = 0;
+static HANDLE gSelectChanged;    // Auto-reset. Created once on the main thread.
+static volatile LONG PictureSleeping;
 static XINPUT_GET_STATE gGetState = NULL;
 
 // ---- test hooks ------------------------------------------------------------
@@ -201,7 +201,7 @@ static FOREGROUND_KIND ClassifyForeground(void)
 	return(ClassifyWindow(GetForegroundWindow()));
 }
 
-// In a game the shortcut only means something if Steam is there to receive it.
+// Used by the --steam-check diagnostic only.
 static BOOL SteamIsRunning(void)
 {
 	static ULONGLONG CheckedAt = 0;
@@ -239,9 +239,6 @@ static BOOL SteamIsRunning(void)
 	return(Running);
 }
 
-// Is Steam in Big Picture, in front or behind a game? Ctrl+1 only means "Steam menu" to
-// a game that Big Picture started: with Steam's desktop client the same keys would just
-// be typed into whatever program is in front (a browser would switch tabs).
 static BOOL CALLBACK FindBigPictureProc(HWND Window, LPARAM Parameter);
 
 HWND SteamBigPictureWindow(void)
@@ -249,26 +246,6 @@ HWND SteamBigPictureWindow(void)
 	HWND Found = NULL;
 	EnumWindows(FindBigPictureProc, (LPARAM)&Found);
 	return(Found);
-}
-
-static BOOL BigPictureIsOpen(void)
-{
-	static ULONGLONG CheckedAt = 0;
-	static BOOL Open = FALSE;
-	ULONGLONG Now = GetTickCount64();
-	wchar_t Fake[MAX_PATH];
-
-	if (FakePadPath(Fake, _countof(Fake)))
-	{
-		return(TRUE);
-	}
-	if (CheckedAt != 0 && Now - CheckedAt < 2000)
-	{
-		return(Open);
-	}
-	CheckedAt = Now;
-	Open = SteamBigPictureWindow() != NULL;
-	return(Open);
 }
 
 // ---- sending the shortcut --------------------------------------------------
@@ -308,25 +285,9 @@ static void SendCtrlDigit(wchar_t Digit, const wchar_t* Press, const wchar_t* Me
 	TvLog(L"Select %s press: sent Ctrl+%c (%s).", Press, Digit, Meaning);
 }
 
-static void OnShortPress(void)
+static BOOL SelectActive(void)
 {
-	if (ClassifyForeground() == FOREGROUND_BIG_PICTURE)
-	{
-		SendCtrlDigit(L'1', L"short", L"Steam menu");
-	}
-}
-
-static void OnLongPress(void)
-{
-	FOREGROUND_KIND Kind = ClassifyForeground();
-	if (Kind == FOREGROUND_BIG_PICTURE)
-	{
-		SendCtrlDigit(L'2', L"long", L"Quick Access Menu");
-	}
-	else if (Kind == FOREGROUND_OTHER && SteamIsRunning() && BigPictureIsOpen())
-	{
-		SendCtrlDigit(L'1', L"long", L"Steam menu, from a game");
-	}
+	return(gEnabled && !PictureSleeping && ClassifyForeground() == FOREGROUND_BIG_PICTURE);
 }
 
 // ---- reading the controller ------------------------------------------------
@@ -751,30 +712,50 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 	BOOL Fired = FALSE;      // The long press of this hold has been acted on.
 	BOOL Spoiled = FALSE;    // Another button joined in: this is a combination, not ours.
 	ULONGLONG PressedAt = 0;
-	UNREFERENCED_PARAMETER(Parameter);
+	HANDLE Changed = (HANDLE)Parameter;
+	DWORD Delay = INFINITE;
+	BOOL Armed = FALSE;
 
 	for (;;)
 	{
+		// The same event interrupts the short input wait and wakes us from an
+		// indefinite wait. Always recheck the latest focus after a burst of events.
+		DWORD Wait = WaitForSingleObject(Changed, Delay);
+		if (Wait == WAIT_FAILED) return(1);
+		if (Wait == WAIT_OBJECT_0)
+		{
+			WasDown = FALSE;
+			Armed = FALSE;
+			if (!SelectActive())
+			{
+				RawStop();
+				if (gRawWindow != NULL)
+				{
+					DestroyWindow(gRawWindow);
+					gRawWindow = NULL;
+				}
+				Delay = INFINITE;
+				continue;
+			}
+			RawStart();
+			// Allow the first HID reports to arrive before sampling a held button.
+			Delay = POLL_MS;
+			continue;
+		}
+
 		WORD Buttons = 0;
 		BOOL TriggerHeld = FALSE;
 		BOOL RawBack = FALSE;
 		BOOL RawOthers = FALSE;
 
-		if (!gEnabled)
-		{
-			RawStop();
-			WasDown = FALSE;
-			Sleep(300);
-			continue;
-		}
-		RawStart();
 		RawPump();
 		BOOL AnyXInput = ReadPad(&Buttons, &TriggerHeld);
 		BOOL AnyRaw = RawState(&RawBack, &RawOthers) > 0;
 		if (!AnyXInput && !AnyRaw)
 		{
 			WasDown = FALSE;
-			Sleep(250);   // No controller: nothing to watch.
+			Armed = FALSE;
+			Delay = 250;   // No controller in Big Picture. Focus still interrupts this wait.
 			continue;
 		}
 
@@ -782,6 +763,15 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 		BOOL Down = (Buttons & XINPUT_GAMEPAD_BACK) != 0 || RawBack;
 		BOOL Others = (Buttons & ~XINPUT_GAMEPAD_BACK) != 0 || TriggerHeld || RawOthers;
 		ULONGLONG Now = GetTickCount64();
+
+		Delay = POLL_MS;
+		// A press that started in another window must be released before
+		// either a short or a long press can open a menu here.
+		if (!Armed)
+		{
+			Armed = !Down;
+			continue;
+		}
 
 		if (Down && !WasDown)
 		{
@@ -795,39 +785,43 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 			if (!Fired && !Spoiled && Now - PressedAt >= LONG_PRESS_MS)
 			{
 				Fired = TRUE;
-				OnLongPress();
+				if (SelectActive()) SendCtrlDigit(L'2', L"long", L"Quick Access Menu");
 			}
 		}
 		else if (WasDown && !Fired && !Spoiled && Now - PressedAt >= MIN_PRESS_MS)
 		{
-			OnShortPress();
+			if (SelectActive()) SendCtrlDigit(L'1', L"short", L"Steam menu");
 		}
 		WasDown = Down;
-		Sleep(POLL_MS);
 	}
 }
 
-BOOL SteamKeysStart(void)
+// Called on the main thread. The event and the worker last for the life of the app.
+static BOOL SteamKeysStart(void)
 {
 	wchar_t Fake[MAX_PATH];
-	if (InterlockedCompareExchange(&gStarted, 1, 0) != 0)
-	{
-		return(TRUE);
-	}
+	if (gSelectChanged != NULL) return(TRUE);
 	if (!FakePadPath(Fake, _countof(Fake)) && !ResolveXInput())
 	{
 		TvLog(L"XInput is not available; the Select button cannot open Steam's menus.");
 		return(FALSE);
 	}
-	HANDLE Thread = CreateThread(NULL, 0, SteamKeysThread, NULL, 0, NULL);
+	HANDLE Changed = CreateEventW(NULL, FALSE, FALSE, NULL);
+	HANDLE Thread = Changed ? CreateThread(NULL, 0, SteamKeysThread, Changed, 0, NULL) : NULL;
 	if (Thread == NULL)
 	{
 		TvLog(L"Could not start the controller thread (error %lu).", GetLastError());
-		InterlockedExchange(&gStarted, 0);
+		if (Changed) CloseHandle(Changed);
 		return(FALSE);
 	}
+	gSelectChanged = Changed;
 	CloseHandle(Thread);
 	return(TRUE);
+}
+
+void SteamKeysForegroundChanged(void)
+{
+	if (gEnabled) SetEvent(gSelectChanged);
 }
 
 DWORD SteamKeysConnectedPads(void)
@@ -857,11 +851,11 @@ DWORD SteamKeysConnectedPads(void)
 
 void SteamKeysEnable(BOOL Enabled)
 {
-	if (Enabled)
+	if (Enabled && !SteamKeysStart()) return;
+	if (InterlockedExchange(&gEnabled, !!Enabled) != !!Enabled)
 	{
-		SteamKeysStart();
+		SetEvent(gSelectChanged);
 	}
-	InterlockedExchange(&gEnabled, Enabled ? 1 : 0);
 }
 
 // ---- the Xbox button belongs to Game Bar -------------------------------------
@@ -1058,7 +1052,7 @@ BOOL SteamFitBigPicture(HWND Window)
 // stream restore. The initial desktop is not an exit. In particular,
 // never police a Big Picture window the user opens on the desktop.
 enum { PICTURE_NONE, PICTURE_DESK, PICTURE_XBOX, PICTURE_PAUSE };
-static volatile LONG PictureSignal, PictureSleeping, AwaitingResume;
+static volatile LONG PictureSignal, AwaitingResume;
 
 void SteamPictureRestored(BOOL Xbox)
 {
@@ -1070,12 +1064,14 @@ void SteamPictureSuspend(BOOL Sleeping)
 	if (Sleeping)
 	{
 		InterlockedExchange(&PictureSleeping, TRUE);
+		SteamKeysForegroundChanged();
 		InterlockedExchange(&PictureSignal, PICTURE_PAUSE);
 	}
 	else
 	{
 		InterlockedExchange(&AwaitingResume, TRUE);
 		InterlockedExchange(&PictureSleeping, FALSE);
+		SteamKeysForegroundChanged();
 	}
 }
 
@@ -1268,7 +1264,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 	BOOL RawOthers = FALSE;
 	wchar_t Size[200] = L"";
 
-	if (!gStarted)
+	if (gSelectChanged == NULL)
 	{
 		// A one-shot command: listen for a moment, on this thread.
 		RawStart();
