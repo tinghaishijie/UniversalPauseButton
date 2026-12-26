@@ -164,18 +164,18 @@ CouchSwitch compares the four edges of the Steam Big Picture client area with th
 
 ## Steam menus on the Select button
 
-In Xbox Mode the Xbox button opens Game Bar, and Steam's Big Picture wants the same button. With **Select button opens Steam menus** turned on in Settings (`SteamSelectKeys`, off by default), the Xbox button stays with Windows and Steam's two menus move to the controller's View ("Select") button:
+Turn on **Select opens menus in Big Picture only** in Settings (`SteamSelectKeys`, off by default) to open Steam's menus with the controller's View (Select) button while Big Picture is in front. The Xbox button stays available to Windows.
 
 | In front | Short press | Long press (half a second) |
 | --- | --- | --- |
 | Steam Big Picture's own screens | Steam menu (Ctrl+1) | Quick Access Menu (Ctrl+2) |
-| Anything else, such as a game | left to the game | Steam menu (Ctrl+1) |
+| Games, desktop, Game Bar or other windows | No shortcut | No shortcut |
 
 Steam still reads the Xbox button itself and opens its own menu or overlay on top of Game Bar, and it has no setting to stop that. Turn on **Xbox button opens Game Bar only** (`SteamHideXboxButton`, off by default) to hide the button from Steam. CouchSwitch then sets the user environment variable `SDL_GAMECONTROLLERCONFIG` to a button mapping for XInput (Xbox-type) controllers that has no guide button; Steam's controller library reads it when Steam starts, so restart Steam after changing the setting. PlayStation controllers keep their PS button, which does not clash with Game Bar. Two side effects: Steam's Xbox-button chords stop working, and other programs built on the same library (SDL) no longer see the Xbox button of those controllers either. If the variable already holds mappings from another program, they are left alone and the setting cannot be turned on.
 
 After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the next controller press. To turn that off, open `steam://devmode/enable`, then in Steam go to Settings → Developer → Steam Input and switch off *Keyboard Glyphs*.
 
-The Select button feature works with XInput controllers. In Xbox Mode Windows shows a background program a controller with every button released, so the button is read from the controller's Raw Input reports as well as through XInput. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front. In a game the long press is only sent while Steam is in Big Picture (in front or behind the game): with Steam's desktop client, or without Steam, the keys would just be typed into the program in front. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
+CouchSwitch listens for Select through XInput and Raw Input while Big Picture is in front. Changing focus cancels any press in progress. Outside Big Picture the listener unregisters Raw Input and waits for a foreground change without polling the controller. Release Select before using it again after switching back. Button combinations are ignored. Run `CouchSwitch.exe --steam-check` to log controller visibility and window detection.
 
 ### Hide the Xbox Controller Issue warning in Steam
 
@@ -403,18 +403,18 @@ Windows 的 Xbox 模式只能选 Xbox 应用做主应用，因为 Steam 没有�
 
 ## 用 Select 键打开 Steam 菜单
 
-在 Xbox 模式下，Xbox 键用来打开 Game Bar，而 Steam 大屏幕模式也想用这个键，两者会冲突。在 Settings 里打开 **Select button opens Steam menus**（`SteamSelectKeys`，默认关闭）后，Xbox 键只归 Windows 使用，Steam 的两个菜单改由手柄的 View（Select）键打开：
+在 Settings 中启用 **Select opens menus in Big Picture only**（`SteamSelectKeys`，默认关闭），就可以在 Steam 大屏幕位于前台时用手柄的 View（Select）键打开菜单。Xbox 键仍可用于 Game Bar。
 
 | 前台是什么 | 短按 | 长按（半秒） |
 | --- | --- | --- |
 | Steam 大屏幕模式自己的界面 | Steam 菜单（Ctrl+1） | 快捷菜单（Ctrl+2） |
-| 其它程序，例如游戏 | 留给游戏 | Steam 菜单（Ctrl+1） |
+| 游戏、桌面、Game Bar 或其他窗口 | 不发送快捷键 | 不发送快捷键 |
 
 Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或叠加界面，而且 Steam 没有关掉这一点的设置。在 Settings 里打开 **Xbox button opens Game Bar only**（`SteamHideXboxButton`，默认关闭），就能让 Steam 读不到这个键。做法是把用户环境变量 `SDL_GAMECONTROLLERCONFIG` 设成一条不含 guide 键的 XInput（Xbox 类）手柄按键映射；Steam 的手柄库在 Steam 启动时读取它，所以改完要重启 Steam。PlayStation 手柄的 PS 键不受影响，它本来就不和 Game Bar 冲突。两个副作用：Steam 里“Xbox 键 + 其它键”的组合键会失效；其它使用同一个手柄库（SDL）的程序也读不到这些手柄的 Xbox 键。如果这个环境变量里已经有别的程序写的映射，CouchSwitch 不会动它，这个开关也打不开。
 
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
-Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台程序的手柄状态里所有按键都是松开的，所以除了 XInput，程序还会从手柄的 Raw Input 报告里读这个键。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台时不发送任何按键。在游戏里，只有 Steam 处于大屏幕模式（在前台或在游戏后面）时才发送长按对应的按键：Steam 是桌面客户端或没有运行时，这些按键只会被打进前台的程序里。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
+CouchSwitch 仅在 Steam 大屏幕位于前台时通过 XInput 和 Raw Input 监听 Select 键。切换窗口会取消当前按压，离开大屏幕后会注销 Raw Input、停止轮询手柄，等待前台窗口变化。如果切回大屏幕时仍按着 Select，需要松开后再按。组合键不会触发菜单。运行 `CouchSwitch.exe --steam-check` 可在日志中查看手柄和窗口的识别情况。
 
 ### 隐藏 Steam 的「Xbox 控制器问题」提示
 

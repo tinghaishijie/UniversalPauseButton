@@ -684,7 +684,7 @@ try {
         Start-Sleep -Milliseconds 200
     }
     function Sent([string]$Pattern) { [regex]::Matches((Get-Content $Log -Raw), $Pattern).Count }
-    $short1 = 'would send Ctrl\+1 \(short'; $long1 = 'would send Ctrl\+1 \(long'; $long2 = 'would send Ctrl\+2 \(long'
+    $short1 = 'would send Ctrl\+1 \(short'; $long2 = 'would send Ctrl\+2 \(long'
 
     $env:COUCHSWITCH_FAKE_FOREGROUND = 'bigpicture'
     Set-Content -Path $pad -Value '0000'
@@ -703,11 +703,11 @@ try {
     $env:COUCHSWITCH_FAKE_FOREGROUND = 'game'
     StartApp '0'
     Start-Sleep -Milliseconds 500
-    $all = Sent 'would send Ctrl'; $c = Sent $long1
+    $all = Sent 'would send Ctrl'
     Hold 120
     Check 'a game in front: a short press is left to the game' ((Sent 'would send Ctrl') -eq $all)
     Hold 800
-    Check 'a game in front: a long press sends Ctrl+1' ((Sent $long1) -eq $c + 1 -and (Sent 'would send Ctrl') -eq $all + 1)
+    Check 'a game in front: a long press is left to the game' ((Sent 'would send Ctrl') -eq $all)
     StopApp
 
     $env:COUCHSWITCH_FAKE_FOREGROUND = 'gamebar'

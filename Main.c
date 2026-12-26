@@ -314,7 +314,6 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 
 	// TV actions are logged to a file; mirror them to the debug console too.
 	TvLogSink = TvLogToDebugConsole;
-	SteamKeysEnable(gConfig.SteamSelectKeys);
 	SteamBigPictureFillStart();
 	if (gConfig.SteamHideXboxButton && !SteamKeysXboxButtonHidden())
 	{
@@ -380,7 +379,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 	{
 		gForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
 			NULL, ForegroundChangeProc, 0, 0,
-			WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+			WINEVENT_OUTOFCONTEXT);
 
 		if (gForegroundHook == NULL)
 		{
@@ -388,6 +387,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			// so on sleep we fall back to whatever GetForegroundWindow() returns then.
 			DbgPrint(L"SetWinEventHook(EVENT_SYSTEM_FOREGROUND) failed; foreground tracking disabled.");
 		}
+
+		SteamKeysEnable(gConfig.SteamSelectKeys && gForegroundHook != NULL);
 
 		// The hook only fires on *changes*, so seed the current foreground process now.
 		// Otherwise, if a game is already in the foreground when we start and the user
@@ -617,10 +618,13 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 	UNREFERENCED_PARAMETER(IdEventThread);
 	UNREFERENCED_PARAMETER(EventTime);
 
-	if (Event != EVENT_SYSTEM_FOREGROUND || Window == NULL)
-	{
-		return;
-	}
+	if (Event != EVENT_SYSTEM_FOREGROUND) return;
+	// Our own dialogs must also suspend Select. Keep those events out of
+	// the other foreground handlers, as WINEVENT_SKIPOWNPROCESS used to do.
+	SteamKeysForegroundChanged();
+	u32 ForegroundProcessId = 0;
+	if (Window == NULL || !GetWindowThreadProcessId(Window, &ForegroundProcessId) ||
+		ForegroundProcessId == GetCurrentProcessId()) return;
 
 	WindowLayoutForeground(gMainWindow, Window);
 	if (gIsPaused)
@@ -628,10 +632,7 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 		return;
 	}
 
-	u32 ForegroundProcessId = 0;
-	GetWindowThreadProcessId(Window, &ForegroundProcessId);
 	if (ForegroundProcessId != 0 &&
-		ForegroundProcessId != GetCurrentProcessId() &&
 		ForegroundProcessId != gLastForegroundProcessId &&
 		!IsGameBarProcessId(ForegroundProcessId))
 	{
@@ -1877,11 +1878,11 @@ BOOL SaveSettings(const CONFIG* Config)
 			goto Failed;
 		}
 	}
-	if (Config->PauseOnSleep && gForegroundHook == NULL)
+	if ((Config->PauseOnSleep || Config->SteamSelectKeys) && gForegroundHook == NULL)
 	{
 		Operation = L"track foreground app changes";
 		ForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
-			NULL, ForegroundChangeProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+			NULL, ForegroundChangeProc, 0, 0, WINEVENT_OUTOFCONTEXT);
 		if (ForegroundHook == NULL)
 		{
 			Result = GetLastError();
