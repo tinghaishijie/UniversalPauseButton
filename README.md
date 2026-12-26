@@ -177,6 +177,12 @@ After `Ctrl+1` or `Ctrl+2` Steam shows keyboard glyphs in its footer until the n
 
 The Select button feature works with XInput controllers. In Xbox Mode Windows shows a background program a controller with every button released, so the button is read from the controller's Raw Input reports as well as through XInput. The press cannot be hidden from the game, so a long press reaches it as well. A press together with any other button is ignored, and nothing is sent while Game Bar is in front. In a game the long press is only sent while Steam is in Big Picture (in front or behind the game): with Steam's desktop client, or without Steam, the keys would just be typed into the program in front. `CouchSwitch.exe --steam-check` logs which controllers the app can see and whether it recognises the Big Picture window.
 
+### Hide the Xbox Controller Issue warning in Steam
+
+If Steam warns that Game Bar is using the Xbox button, exit Steam from its menu. Right-click the CouchSwitch tray icon, open **Steam Xbox warning...** and click **Mute warning**. If the dialog was already open, click **Refresh** first. Restart Steam. This hides the warning and its sound without changing Game Bar, controller mappings or long-press app switching.
+
+This optional action edits a Steam UI file and saves a backup for that build. **Restore** checks that the backup matches the current file before undoing the change. A Steam update may bring the warning back. Repeat the steps if needed. CouchSwitch only checks on demand and leaves unrecognized versions untouched.
+
 ## Frame generation from the controller
 
 [Lossless Scaling](https://store.steampowered.com/app/993090/Lossless_Scaling/) adds generated frames and scaling to any game, but it is switched on and off with a keyboard shortcut, and on the couch there is no keyboard. When Lossless Scaling is installed, the Game Bar widget starts with **Start frame generation** or **Stop frame generation**. The controller lands on this button first. Press Down once for Pause. The row is drawn "on" while Lossless Scaling is scaling.
@@ -409,6 +415,12 @@ Steam 自己仍然会读 Xbox 键，并在 Game Bar 之上弹出它的菜单或�
 发出 `Ctrl+1` 或 `Ctrl+2` 之后，Steam 底栏会显示键盘图标，直到下一次按手柄键。想关掉的话，先打开 `steam://devmode/enable`，再到 Steam 的 设置 → 开发者 → Steam 输入 里关闭“键盘图标”。
 
 Select 键功能支持 XInput 手柄。在 Xbox 模式下，Windows 交给后台程序的手柄状态里所有按键都是松开的，所以除了 XInput，程序还会从手柄的 Raw Input 报告里读这个键。按键无法对游戏隐藏，所以长按时游戏也会收到这次按键。和其它按键同时按下时不触发；Game Bar 在前台时不发送任何按键。在游戏里，只有 Steam 处于大屏幕模式（在前台或在游戏后面）时才发送长按对应的按键：Steam 是桌面客户端或没有运行时，这些按键只会被打进前台的程序里。`CouchSwitch.exe --steam-check` 会在日志里记录程序能看到哪些手柄、能否认出大屏幕窗口。
+
+### 隐藏 Steam 的「Xbox 控制器问题」提示
+
+如果 Steam 提示 Game Bar 正在使用 Xbox 键，先从 Steam 菜单退出客户端。右键点击 CouchSwitch 托盘图标，打开 **Steam Xbox warning...**，点击 **Mute warning**，然后重新启动 Steam。如果窗口已经打开，先点 **Refresh**。这个操作只隐藏该提示并关闭提示音，保留 Game Bar、手柄映射和长按 Xbox 键切换程序的功能。
+
+此操作会修改 Steam 界面文件，并按版本保存备份。需要撤销时，退出 Steam 后点击 **Restore**，程序会先核对备份与当前文件是否匹配。Steam 更新后如果提示再次出现，手动重复上述操作即可。CouchSwitch 只在手动操作时检查，遇到无法识别的版本会停止修改。
 
 ## 用手柄开关补帧
 

@@ -41,6 +41,22 @@ BEGIN
     PUSHBUTTON "Apply", IDC_APPLY, 340, 321, 64, 16
 END
 
+IDD_STEAM_WARNING DIALOGEX 0, 0, 334, 139
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "CouchSwitch - Steam Xbox warning"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "Hide the Xbox Controller Issue pop-up and sound in Steam. Game Bar and long-press app switching stay unchanged.", -1, 12, 10, 310, 24
+    GROUPBOX "Steam status", -1, 10, 37, 314, 42
+    LTEXT "Checking...", IDC_WARNING_STATUS, 20, 50, 294, 25
+    LTEXT "Muting saves a backup and edits a Steam UI file. If a Steam update brings the warning back, click Mute warning again.", -1, 12, 85, 310, 24
+    PUSHBUTTON "Mute warning", IDC_WARNING_MUTE, 11, 112, 78, 17
+    PUSHBUTTON "Restore", IDC_WARNING_RESTORE, 94, 112, 63, 17
+    PUSHBUTTON "Refresh", IDC_WARNING_CHECK, 162, 112, 64, 17
+    DEFPUSHBUTTON "Close", IDCANCEL, 257, 112, 66, 17
+END
+
 IDD_WINDOW_LAYOUT DIALOGEX 0, 0, 336, 292
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "CouchSwitch window layout"
