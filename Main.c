@@ -26,6 +26,7 @@
 #include "resource.h"
 #include "Settings.h"
 #include "SteamKeys.h"
+#include "SteamWarning.h"
 #include "BtWake.h"
 #include "Stream.h"
 #include "WindowLayout.h"
@@ -483,7 +484,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 					HandlePauseKeyPress();
 				}
 
-				if (gSettingsWindow == NULL || !IsDialogMessageW(gSettingsWindow, &WndMsg))
+				if (!SteamWarningDialogMessage(&WndMsg) &&
+					(gSettingsWindow == NULL || !IsDialogMessageW(gSettingsWindow, &WndMsg)))
 				{
 					TranslateMessage(&WndMsg);
 					DispatchMessageW(&WndMsg);
@@ -2233,6 +2235,9 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		case WM_APP_SETTINGS:
 			OpenSettings();
 			break;
+		case WM_APP_STEAM_WARNING:
+			SteamWarningFinished();
+			break;
 		case WM_APP_TV_STATE:
 			// A TV worker finished (for example a screen switch): tell the widget.
 			UpdateWidgetState();
@@ -2323,6 +2328,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 				AppendMenuW(Menu, MF_SEPARATOR, 0, NULL);
 				AppendMenuW(Menu, MF_STRING, IDM_SETTINGS, L"Settings...");
 				AppendMenuW(Menu, MF_STRING, IDM_TV_SETTINGS, L"TV and display...");
+				AppendMenuW(Menu, MF_STRING, IDM_STEAM_WARNING, L"Steam Xbox warning...");
 				AppendMenuW(Menu, MF_SEPARATOR, 0, NULL);
 				AppendMenuW(Menu, MF_STRING, IDM_EXIT, L"Exit");
 				SetMenuDefaultItem(Menu, IDM_SETTINGS, FALSE);
@@ -2342,6 +2348,10 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 				else if (Command == IDM_TV_SETTINGS)
 				{
 					OpenTvSettings(NULL);
+				}
+				else if (Command == IDM_STEAM_WARNING)
+				{
+					SteamWarningOpen(Window);
 				}
 				else if (Command == IDM_SWITCH_DISPLAY)
 				{

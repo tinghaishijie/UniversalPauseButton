@@ -153,6 +153,10 @@
     <ClCompile Include="WindowLayout.c" />
     <ClCompile Include="MonitorReturn.c" />
     <ClCompile Include="SteamKeys.c" />
+    <ClCompile Include="SteamWarning.cpp">
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <WarningLevel>Level4</WarningLevel>
+    </ClCompile>
     <ClCompile Include="Tv.c" />
   </ItemGroup>
   <ItemGroup>
@@ -166,6 +170,7 @@
     <ClInclude Include="WindowLayout.h" />
     <ClInclude Include="MonitorReturn.h" />
     <ClInclude Include="SteamKeys.h" />
+    <ClInclude Include="SteamWarning.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="Tv.h" />
   </ItemGroup>
