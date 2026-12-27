@@ -1,5 +1,5 @@
 # Run the Desktop lifetime command against private files while the resident app continues running.
-param([string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe'))
+param([string]$Executable = (Join-Path $PSScriptRoot '..\build\x64\Release\CouchSwitch.exe'))
 $ErrorActionPreference = 'Stop'
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('cs-desktop-' + [Guid]::NewGuid().ToString('N'))

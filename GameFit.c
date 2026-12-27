@@ -125,7 +125,7 @@ void GameFitSelect(HWND Receiver, HWND Candidate, DWORD Mode)
 {
 	ASPECT_REPORT Game = {0};
 	wchar_t Path[1024];
-	if (Mode < ASPECT_LEGACY_WIDE || Mode > GAME_UNMARK || Candidate != ReportWindow ||
+	if (Mode < ASPECT_OFF || Mode > GAME_UNMARK || Candidate != ReportWindow ||
 		!Identify(Candidate, &Game, Path, _countof(Path)) || Game.Pid != Report.Pid ||
 		_wcsicmp(Game.Name, Report.Name) || Game.Kind != Report.Kind ||
 		(Mode == GAME_MARK) != (Game.Kind == GAME_CANDIDATE) ||
@@ -147,7 +147,6 @@ void GameFitSelect(HWND Receiver, HWND Candidate, DWORD Mode)
 		GameFitSchedule(Receiver, 180);
 		return;
 	}
-	if (Mode == ASPECT_LEGACY_WIDE) Mode = ASPECT_NATIVE;
 	BOOL Manual = Game.Kind == GAME_MARKED;
 	if (RegSetKeyValueW(HKEY_CURRENT_USER, Manual ? MANUAL_KEY : ASPECT_KEY,
 		Manual ? Path : Game.Name, REG_DWORD, &Mode, sizeof(Mode)) != ERROR_SUCCESS)

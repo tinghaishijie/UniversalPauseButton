@@ -1,5 +1,5 @@
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '..\build\x64\Release\CouchSwitch.exe')
 )
 
 $ErrorActionPreference = 'Stop'

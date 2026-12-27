@@ -7,7 +7,7 @@
 # (waiting for Game Bar to close, the widget's state file), the restart of Lossless Scaling
 # and real display changes are not covered here.
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '..\build\x64\Release\CouchSwitch.exe')
 )
 
 $ErrorActionPreference = 'Stop'

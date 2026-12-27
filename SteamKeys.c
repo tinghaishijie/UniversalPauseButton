@@ -1052,10 +1052,8 @@ BOOL SteamFitBigPicture(HWND Window)
 	return(Ok);
 }
 
-// Use the existing worker for shell transitions and for a completed
-// stream restore. The initial desktop is not an exit. In particular,
-// never police a Big Picture window the user opens on the desktop.
-enum { PICTURE_NONE, PICTURE_DESK, PICTURE_XBOX, PICTURE_PAUSE };
+// Only follow Xbox Mode transitions. Leave manually opened Steam windows alone.
+enum { PICTURE_NONE, PICTURE_PAUSE };
 static volatile LONG PictureSignal, AwaitingResume;
 
 // Preserve ordinary apps, including windowed games. A temporary overlay
@@ -1172,11 +1170,6 @@ void SteamTrackForeground(HWND Window)
 	}
 }
 
-void SteamPictureRestored(BOOL Xbox)
-{
-	InterlockedExchange(&PictureSignal, Xbox ? PICTURE_XBOX : PICTURE_DESK);
-}
-
 void SteamPictureSuspend(BOOL Sleeping)
 {
 	AcquireSRWLockExclusive(&FrontLock);
@@ -1201,7 +1194,7 @@ void SteamPictureSuspend(BOOL Sleeping)
 
 typedef struct
 {
-	BOOL Xbox, Pending, Restored;
+	BOOL Xbox, Pending;
 	unsigned Attempts;
 	ULONGLONG Due, Deadline;
 } PICTURE_SYNC;
@@ -1213,11 +1206,9 @@ static void PictureTransition(PICTURE_SYNC* Sync, BOOL Xbox, LONG Signal, ULONGL
 		Sync->Pending = FALSE;
 		return;
 	}
-	BOOL Restored = Signal == PICTURE_DESK || Signal == PICTURE_XBOX;
-	if (Xbox == Sync->Xbox && !Restored) return;
+	if (Xbox == Sync->Xbox) return;
 	Sync->Xbox = Xbox;
-	Sync->Pending = !Restored || Xbox == (Signal == PICTURE_XBOX);
-	Sync->Restored = Restored;
+	Sync->Pending = TRUE;
 	Sync->Attempts = 0;
 	// Give the configured Xbox home app first chance to launch Steam.
 	// On exit let transient shell changes and immediate reconnects settle.
@@ -1238,7 +1229,7 @@ static void PictureRequest(BOOL Open)
 static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
 {
 	if (!Sync->Pending || Now < Sync->Due) return;
-	if (Now > Sync->Deadline || (Sync->Restored && (StreamPending() || TvStreamHookIsSet())))
+	if (Now > Sync->Deadline)
 	{
 		Sync->Pending = FALSE;
 		return;
@@ -1257,14 +1248,10 @@ static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
 			SteamFitBigPicture(Window);
 		}
 	}
-	if (PictureSleeping || AwaitingResume || XboxModeQuery() != Sync->Xbox ||
-		(Sync->Restored && (StreamPending() || TvStreamHookIsSet()))) return;
+	if (PictureSleeping || AwaitingResume || XboxModeQuery() != Sync->Xbox) return;
 	if ((Sync->Xbox && Window && !IsIconic(Window)) || (!Sync->Xbox && !Window))
 	{
-		// A cloaked Steam window can become visible late after resume.
-		if (!Sync->Xbox && !Sync->Attempts && Sync->Restored && Now < Sync->Due + 2500) return;
-		TvLog(L"Steam Big Picture: %s verified after %s.", Sync->Xbox ? L"open" : L"closed",
-			Sync->Restored ? L"stream restore" : L"Xbox Mode change");
+		TvLog(L"Steam Big Picture: %s verified after Xbox Mode change.", Sync->Xbox ? L"open" : L"closed");
 		Sync->Pending = FALSE;
 		return;
 	}
@@ -1302,8 +1289,7 @@ static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 	{
 		Sleep(FILL_CHECK_MS);
 		if (PictureSleeping) { Sync.Pending = FALSE; continue; }
-		// The shell may transiently report desktop while the stream watcher
-		// decides between retaining the TV output and restoring the desktop.
+		// Let the stream guard settle before following the shell on wake.
 		if (AwaitingResume)
 		{
 			if (StreamPending() && !TvStreamHookIsSet()) continue;

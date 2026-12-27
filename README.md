@@ -4,6 +4,8 @@
 
 A small Windows tray app for a PC that is both a desk machine and a console on the TV.
 
+Build the native app from a VS 2022 developer prompt with `msbuild CouchSwitch.vcxproj /p:Configuration=Release /p:Platform=x64`. The executable and symbols go to `build\x64\Release`. Building does not replace the running installation. See [Game Bar widget](GameBarWidget/README.md) for the separate UWP package.
+
 - **Switch screens** in one step: desk monitor ↔ TV, entering or leaving Xbox Mode and turning the TV on or off along with it.
 - **The TV follows the PC**: off when the PC sleeps, on and set to the right input when it wakes or starts.
 - **Pause any game**, even during "un-pausable" cutscenes, with **Ctrl+Shift+P**, and automatically while the PC sleeps.
@@ -245,6 +247,8 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 ---
 
 # 中文使用说明
+
+从 VS 2022 开发者命令行运行 `msbuild CouchSwitch.vcxproj /p:Configuration=Release /p:Platform=x64`。主程序及调试符号输出到 `build\x64\Release`，编译不会覆盖正在使用的安装目录。小组件单独打包，见 [Game Bar 小组件](GameBarWidget/README.md)。
 
 一个小巧的 Windows 托盘程序，适合既在书桌前用、又接电视当主机用的电脑。
 

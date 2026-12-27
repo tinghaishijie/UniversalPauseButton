@@ -15,10 +15,6 @@ void SteamKeysEnable(BOOL Enabled);
 // Select-button feature is on.
 DWORD SteamKeysConnectedPads(void);
 
-// The stream hook can finish in a separate process. Let the resident
-// worker recheck Steam after the physical display and shell settle.
-#define WM_STEAM_RESTORED (WM_APP + 24)
-void SteamPictureRestored(BOOL Xbox);
 void SteamPictureSuspend(BOOL Sleeping);
 
 // The Sunshine hook and the foreground event hook run in different processes.

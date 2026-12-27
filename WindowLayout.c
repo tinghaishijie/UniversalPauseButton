@@ -54,7 +54,7 @@ typedef struct {
 static OPTIONS Options;
 static void GameBarEvent(HWND Receiver, UINT Message);
 static const wchar_t* RefreshOverlay(DWORD ExpectedPid);
-static LAYOUT History[3];  // desk, TV, virtual
+static LAYOUT History[2];  // desk and TV
 static int From = -1;
 static int DeferredFrom = -1, DeferredTo = -1;
 static BOOL Checked[MAX_SAVED_WINDOWS];
@@ -498,7 +498,6 @@ static int ScreenSlot(const TV_CONFIG* Tv)
 	{
 		case DISPLAY_TARGET_TV: return(1);
 		case DISPLAY_TARGET_MONITOR: return(0);
-		case DISPLAY_TARGET_VIRTUAL: return(2);
 		default: return(-1);
 	}
 }

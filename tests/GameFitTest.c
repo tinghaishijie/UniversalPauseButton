@@ -110,6 +110,8 @@ int main(void)
 	ReportWindow = Game;
 	assert(Detect() && Report.Mode == ASPECT_DEFAULT && Report.Kind == GAME_DETECTED);
 	GameFitSelect(NULL, Game, ASPECT_LEGACY_WIDE);
+	assert(Writes == 0 && Report.Result == 1);
+	GameFitSelect(NULL, Game, ASPECT_NATIVE);
 	assert(Writes == 1 && Saved[0] == ASPECT_NATIVE && Report.Result == 0);
 	FakePid = 100;
 	GameFitSelect(NULL, Game, ASPECT_NATIVE);

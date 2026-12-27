@@ -87,12 +87,11 @@ typedef struct _TV_JOB
 } TV_JOB;
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
 HANDLE gFrameGenSignalEvent = NULL; // ...and this to press Lossless Scaling's shortcut.
-// Order matches the three modes followed by GAME_MARK and GAME_UNMARK.
-static HANDLE AspectEvents[GAME_UNMARK];
+// Event IDs start at Off (2). The former wide-screen command is retired.
+static HANDLE AspectEvents[GAME_UNMARK - ASPECT_OFF + 1];
 static void AspectSignals(BOOL Open)
 {
-	static const wchar_t* Names[] = { L"Global\\CouchSwitchAspect169",
-		L"Global\\CouchSwitchAspectOff", L"Global\\CouchSwitchAspectNative",
+	static const wchar_t* Names[] = { L"Global\\CouchSwitchAspectOff", L"Global\\CouchSwitchAspectNative",
 		L"Global\\CouchSwitchAspectMark", L"Global\\CouchSwitchAspectUnmark" };
 	for (size_t i = 0; i < _countof(AspectEvents); ++i)
 	{
@@ -486,7 +485,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		int VolumeSignal = -1;
 		DWORD Aspect = 0;
 		for (DWORD i = 0; i < _countof(AspectEvents); ++i)
-			if (AspectIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + AspectIndex[i]) Aspect = i + 1;
+			if (AspectIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + AspectIndex[i]) Aspect = ASPECT_OFF + i;
 		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
 		{
 			if (VolumeIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + VolumeIndex[i])
@@ -2294,10 +2293,6 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			break;
 		case WM_STREAM_GUARD:
 			SteamGuardStreamApp((STREAM_APP){ (HWND)WParam, (DWORD)LParam });
-			break;
-		case WM_STEAM_RESTORED:
-			SteamPictureRestored(WParam != 0);
-			Result = 1;
 			break;
 		case WM_LAYOUT_BEFORE:
 			WaitingForDesk = FALSE;
