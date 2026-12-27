@@ -70,7 +70,7 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
-Notes: if `ProcessNameToPause` is set, that named process is paused (never `svchost.exe`, `lsass.exe`, etc.). On sleep, if it's unset, the last foreground process is paused; a process you paused manually is left untouched. The Xbox Game Bar overlay is excluded from foreground tracking.
+Notes: if `ProcessNameToPause` is set, that named process is paused (never `svchost.exe`, `lsass.exe`, etc.). On sleep, if it's unset, the last foreground process is paused; a process you paused manually is left untouched. The Xbox Game Bar overlay is excluded from foreground tracking. Automatic sleep pause skips the Steam client, WebHelper, Steam service and both overlay executables, even when named explicitly. Manual pause is unchanged.
 
 ## Xbox full-screen experience / Game Bar widget
 
@@ -323,7 +323,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `TabletWidth` / `TabletHeight` / `TabletHz` / `TabletHdr` | DWORD | 3040 / 1904 / 165 / 1 | 驱动支持的显示模式 | 仅供平板入口使用。 |
 | `LsTargetOnTablet` / `LsHdrOnTablet` | DWORD | 165 / 1 | 10–1000 / 0–1 | 平板独立的小黄鸭目标帧率与 HDR。 |
 
-说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
+说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。睡眠时自动暂停会跳过 Steam 客户端、WebHelper、Steam 服务及 32/64 位遮盖层，即使指定了这些进程名也会跳过。手动暂停不受影响。
 
 ## Xbox 全屏体验 / Game Bar 小组件
 

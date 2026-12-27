@@ -897,6 +897,18 @@ void HandleSystemSuspend(void)
 		return;
 	}
 
+	// Skip Steam itself, without falling back to an unrelated background app.
+	// Manual pause and the normal wake path keep their existing behavior.
+	wchar_t Name[MAX_PATH];
+	GetProcessNameById(ProcessId, Name, _countof(Name));
+	if (!_wcsicmp(Name, L"steam.exe") || !_wcsicmp(Name, L"steamwebhelper.exe") ||
+		!_wcsicmp(Name, L"GameOverlayUI.exe") || !_wcsicmp(Name, L"GameOverlayUI64.exe") ||
+		!_wcsicmp(Name, L"SteamService.exe"))
+	{
+		TvLog(L"Sleep: skipped auto-pause for %s (PID %lu).", Name, ProcessId);
+		return;
+	}
+
 	PauseProcess(ProcessId, TRUE);
 	if (gIsPaused)
 	{
