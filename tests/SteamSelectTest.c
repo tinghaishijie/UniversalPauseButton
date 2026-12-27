@@ -43,6 +43,14 @@ static DWORD TestWait(HANDLE Event, DWORD Timeout)
 	return WaitForSingleObject(Event, Timeout);
 }
 
+static volatile LONG Recoveries;
+static BOOL TestRecovery(HWND Receiver, UINT Msg)
+{
+	assert(Receiver == (HWND)42 && Msg == WM_APP + 27);
+	InterlockedIncrement(&Recoveries);
+	return TRUE;
+}
+#define PostMessageW(w,m,p,l) TestRecovery(w,m)
 #define RegisterRawInputDevices Registration
 #define SendInput Shortcut
 #define WaitForSingleObject TestWait
@@ -162,5 +170,25 @@ int main(void)
 	ReconcileSelectFocus(TRUE);
 	ExpectIdle();
 	puts("PASS: short, long, chord, hold across focus, idle, suspend, settings, missed focus recovery");
+	RECOVERY_HOLD h = {0};
+	for (int i=0; i<5000; i+=100) assert(!HoldForTv(&h, 1, i));
+	assert(!HoldForTv(&h, 2, 5000)); // changing controllers restarts the clock
+	assert(!HoldForTv(&h, 2, 12000)); // long gap cannot count as time held
+	assert(!HoldForTv(&h, 0, 12001));
+	for(int i=0; i<5000; i+=100) assert(!HoldForTv(&h, 2, 13000+i));
+	assert(HoldForTv(&h, 2, 18000) && !HoldForTv(&h, 2, 18100));
+	assert(!HoldForTv(&h, 0, 18200) && !h.Fired);
+	Focus(L"game");
+	SteamKeysRecovery((HWND)42);
+	ExpectActive();
+	Hold(RECOVERY_BUTTONS, 300);
+	assert(!Recoveries);
+	Hold(RECOVERY_BUTTONS | XINPUT_GAMEPAD_A, 200);
+	assert(!Recoveries);
+	Hold(RECOVERY_BUTTONS, 5550);
+	assert(Recoveries == 1 && Menu == 3 && Quick == 2);
+	SteamKeysRecovery(NULL);
+	ExpectIdle();
+	puts("PASS: independent 5-second TV shortcut in game, once per hold, idle after return");
 	return 0;
 }

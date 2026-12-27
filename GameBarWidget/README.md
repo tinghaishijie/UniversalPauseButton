@@ -23,7 +23,7 @@ is the default) for the pause, game window, display, volume and frame generation
 
 ## Game window
 
-Choose Native to fill the physical TV exactly or Off to keep the game's own window. Start with Windowed mode. Mark as game saves a rule by path. Unmark removes it. Known launchers and shell windows are excluded.
+Choose Native to fill the active TV or tablet exactly or Off to keep the game's own window. Start with Windowed mode. Mark as game saves a rule by path. Unmark removes it. Known launchers and shell windows are excluded.
 
 The widget sends Global\CouchSwitchAspectNative or Global\CouchSwitchAspectOff after checking the target. The resident app validates the current process and window. Existing rules under HKCU\Software\CouchSwitch\StreamWindow16x9 and MarkedGames remain readable. A legacy 1 maps to Native (3). The default (0) and Off (2) leave the window alone. The widget reads the PID, mode, response sequence and result on line 8 of state.dat, followed by the executable name and detection kind.
 

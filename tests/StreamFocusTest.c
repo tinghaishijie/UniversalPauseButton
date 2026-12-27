@@ -1,4 +1,4 @@
-// cl /nologo /utf-8 /Gy /DUNICODE /D_UNICODE tests\StreamFocusTest.c Display.c Tv.c user32.lib shell32.lib advapi32.lib /link /OPT:REF
+// cl /nologo /utf-8 /Gy /DUNICODE /D_UNICODE tests\StreamFocusTest.c Display.c Tv.c TabletDisplay.c user32.lib shell32.lib advapi32.lib /link /OPT:REF
 // Simulated foreground events only. No real windows, Steam or display changes.
 #include <Windows.h>
 #include <shellapi.h>

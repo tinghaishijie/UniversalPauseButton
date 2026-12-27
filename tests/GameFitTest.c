@@ -72,7 +72,8 @@ static RECT TestFrame, TestDisplay;
 #include "../GameFit.c"
 void TvLog(const wchar_t* Format, ...) { (void)Format; }
 int DisplayFakeMode(void) { return 0; }
-int DisplayCurrentTarget(const TV_CONFIG* Tv) { (void)Tv; return DISPLAY_TARGET_TV; }
+static int Output = DISPLAY_TARGET_TV;
+int DisplayCurrentTarget(const TV_CONFIG* Tv) { (void)Tv; return Output; }
 
 static BOOL Detect(void)
 {
@@ -91,6 +92,11 @@ int main(void)
 	TestFrame = (RECT){0,-123,3840,2283};
 	assert(Update(&Config) == 300 && EqualRect(&TestFrame, &TestDisplay));
 	assert(Update(&Config) == 2000 && EqualRect(&TestFrame, &TestDisplay));
+	Output = DISPLAY_TARGET_VIRTUAL;
+	TestDisplay = (RECT){0,0,3040,1904};
+	assert(Update(&Config) == 300 && EqualRect(&TestFrame, &TestDisplay));
+	assert(Update(&Config) == 2000 && EqualRect(&TestFrame, &TestDisplay));
+	Output = DISPLAY_TARGET_TV;
 	TestDisplay = (RECT){-1920,0,0,1080};
 	assert(Update(&Config) == 300 && EqualRect(&TestFrame, &TestDisplay));
 	assert(Update(&Config) == 2000 && EqualRect(&TestFrame, &TestDisplay));

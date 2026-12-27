@@ -11,6 +11,10 @@ void SteamKeysForegroundChanged(void);
 // Turns the feature on or off at run time.
 void SteamKeysEnable(BOOL Enabled);
 
+// Independent of Select and foreground focus. Only enabled for Zako-only output.
+#define WM_EMERGENCY_TV (WM_APP + 27)
+void SteamKeysRecovery(HWND Receiver);
+
 // Which controller slots are occupied right now, one bit per slot. Works whether or not the
 // Select-button feature is on.
 DWORD SteamKeysConnectedPads(void);

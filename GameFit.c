@@ -1,4 +1,4 @@
-// Fill the physical TV for opted-in windowed games. The game owns all other layouts.
+// Native fills the active TV or tablet for opted-in windowed games.
 #include <Windows.h>
 #include <wchar.h>
 #include <stdlib.h>
@@ -218,7 +218,7 @@ static UINT Update(const TV_CONFIG* Tv)
 	}
 	int Output = DisplayCurrentTarget(Tv);
 	if (Output == DISPLAY_TARGET_UNKNOWN) return 900;
-	if (Output != DISPLAY_TARGET_TV)
+	if (Output != DISPLAY_TARGET_TV && Output != DISPLAY_TARGET_VIRTUAL)
 	{
 		if (Front == Fit.Window) Restore();
 		return 0;
@@ -249,8 +249,8 @@ static UINT Update(const TV_CONFIG* Tv)
 		Client.bottom == Target.bottom - Target.top)
 	{
 		if (!Fit.Confirmed)
-			TvLog(L"Game window: verified TV PID %lu [%ld,%ld,%ld,%ld].",
-				Pid, Frame.left, Frame.top, Frame.right, Frame.bottom);
+			TvLog(L"Game window: verified %s PID %lu [%ld,%ld,%ld,%ld].",
+				Output == DISPLAY_TARGET_TV ? L"TV" : L"tablet", Pid, Frame.left, Frame.top, Frame.right, Frame.bottom);
 		Fit.Confirmed = TRUE;
 		Fit.Requests = 0;
 		return 2000;

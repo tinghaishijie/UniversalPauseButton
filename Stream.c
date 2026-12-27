@@ -1,5 +1,5 @@
 // The Sunshine hooks and resident watcher share session markers only.
-// TV routing is one-way. No saved Windows topology is replayed on disconnect.
+// The ordinary route stays on the TV. Only a tablet session owns a virtual output.
 #include <Windows.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -7,18 +7,34 @@
 #include "FrameGen.h"
 #include "SteamKeys.h"
 #include "Stream.h"
+#include "TabletDisplay.h"
 #include "WindowLayout.h"
 
 #define STATE_FILE L"stream.display"
+#define BACKUP_FILE L"stream.tablet"
+#define STATE_VERSION 0x43535431u
 #define SLEEP_FILE L"stream.sleep"
 #define WATCH_FILE L"stream.watch"
 #define WATCH_EVENT L"Local\\CouchSwitch.StreamChanged"
 
 typedef struct
 {
-	BOOL WakeOnEnd; // Preserve TV power handling for sessions started on the TV.
+	DWORD HostPid;
 	BOOL Fake;
+	BOOL Tablet; // Only true when this session reserved a previously absent panel.
+	FILETIME HostCreated;
+	DWORD Version;
+	TABLET_ID Panel;
 } STREAM_STATE;
+
+// An unavailable or ambiguous host identity is not evidence of a restart.
+static BOOL HostReplaced(const STREAM_STATE* State)
+{
+	DWORD Pid;
+	FILETIME Created;
+	return State->HostPid && TvStreamHostIdentity(&Pid, &Created) &&
+		(Pid != State->HostPid || CompareFileTime(&Created, &State->HostCreated) != 0);
+}
 
 static BOOL FileExists(const wchar_t* Name)
 {
@@ -42,8 +58,8 @@ static BOOL Mark(const wchar_t* Name)
 	return(TRUE);
 }
 
-// The state is written once per session. A watcher can miss a brief gap
-// between Undo and the next Do, so bind its timers to this particular file.
+// Bind watcher timers to a particular file in case a poll misses the gap
+// between Undo and the next Do.
 static ULONGLONG FileTimeStamp(const wchar_t* Name)
 {
 	wchar_t Path[MAX_PATH];
@@ -58,38 +74,95 @@ static ULONGLONG FileTimeStamp(const wchar_t* Name)
 
 static ULONGLONG SessionTime(void)
 {
-	return(FileTimeStamp(STATE_FILE));
+	ULONGLONG Stamp = FileTimeStamp(STATE_FILE);
+	return Stamp ? Stamp : FileTimeStamp(BACKUP_FILE);
 }
 
 BOOL StreamPending(void)
 {
-	return(FileExists(STATE_FILE));
+	return FileExists(STATE_FILE) || FileExists(BACKUP_FILE);
 }
 
-static BOOL SaveState(const STREAM_STATE* State)
+static BOOL SaveState(const wchar_t* Name, const STREAM_STATE* State, BOOL Replace)
 {
 	wchar_t Path[MAX_PATH], Temp[MAX_PATH];
-	if (!TvDataPath(STATE_FILE, Path, _countof(Path)) ||
-		!TvDataPath(STATE_FILE L".tmp", Temp, _countof(Temp))) return(FALSE);
+	if (!TvDataPath(Name, Path, _countof(Path)) ||
+		!TvDataPath(STATE_FILE L".tmp", Temp, _countof(Temp))) return FALSE;
 	HANDLE File = CreateFileW(Temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-	if (File == INVALID_HANDLE_VALUE) return(FALSE);
+	if (File == INVALID_HANDLE_VALUE) return FALSE;
 	DWORD Bytes;
 	BOOL Saved = WriteFile(File, State, sizeof(*State), &Bytes, NULL) &&
 		Bytes == sizeof(*State) && FlushFileBuffers(File);
 	CloseHandle(File);
-	return(Saved && MoveFileExW(Temp, Path, MOVEFILE_WRITE_THROUGH));
+	return Saved && MoveFileExW(Temp, Path, MOVEFILE_WRITE_THROUGH | (Replace ? MOVEFILE_REPLACE_EXISTING : 0));
+}
+
+static BOOL ReadState(const wchar_t* Name, STREAM_STATE* State, BOOL Legacy)
+{
+	wchar_t Path[MAX_PATH];
+	if (!TvDataPath(Name, Path, _countof(Path))) return FALSE;
+	HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (File == INVALID_HANDLE_VALUE) return FALSE;
+	DWORD Bytes = 0;
+	ZeroMemory(State, sizeof(*State));
+	LARGE_INTEGER Size;
+	BOOL Ok = GetFileSizeEx(File, &Size) && Size.QuadPart <= sizeof(*State) &&
+		ReadFile(File, State, sizeof(*State), &Bytes, NULL) && Bytes == Size.LowPart;
+	CloseHandle(File);
+	if (!Ok || State->Fake != (DisplayFakeMode() >= 0) || (State->Tablet != 0 && State->Tablet != 1)) return FALSE;
+	// Old versions used the first word as a boolean or reserved field.
+	if (Legacy && State->HostPid <= 1 && (Bytes == 8 || Bytes == 12))
+	{
+		State->HostPid = 0;
+		return TRUE;
+	}
+	return Bytes == sizeof(*State) && State->Version == STATE_VERSION;
 }
 
 static BOOL LoadState(STREAM_STATE* State)
 {
+	if (ReadState(STATE_FILE, State, TRUE))
+	{
+		// A crash can interrupt the second rename after panel creation.
+		STREAM_STATE Backup;
+		if (State->Tablet && !State->Fake && !State->Panel.Device[0] &&
+			ReadState(BACKUP_FILE, &Backup, FALSE) && Backup.Tablet &&
+			State->HostPid == Backup.HostPid && !CompareFileTime(&State->HostCreated, &Backup.HostCreated) &&
+			FileTimeStamp(BACKUP_FILE) >= FileTimeStamp(STATE_FILE))
+			*State = Backup;
+		return TRUE;
+	}
+	return ReadState(BACKUP_FILE, State, FALSE) && State->Tablet;
+}
+
+static void ClearState(void)
+{
+	Remove(BACKUP_FILE);
+	Remove(STATE_FILE);
+	Remove(SLEEP_FILE);
+}
+
+// An empty watch file is the original TV format. Keep the tablet selection
+// across sleep even when the active display has been returned to the TV.
+static BOOL WriteWatch(BOOL Tablet)
+{
+	if (!Tablet) return Mark(WATCH_FILE);
 	wchar_t Path[MAX_PATH];
-	if (!TvDataPath(STATE_FILE, Path, _countof(Path))) return(FALSE);
-	HANDLE File = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-	if (File == INVALID_HANDLE_VALUE) return(FALSE);
+	if (!TvDataPath(WATCH_FILE, Path, _countof(Path))) return FALSE;
+	HANDLE File = CreateFileW(Path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+	if (File == INVALID_HANDLE_VALUE) return FALSE;
 	DWORD Bytes;
-	BOOL Ok = ReadFile(File, State, sizeof(*State), &Bytes, NULL) && Bytes == sizeof(*State);
+	BOOL Ok = WriteFile(File, "T", 1, &Bytes, NULL) && Bytes == 1;
 	CloseHandle(File);
-	return Ok && State->Fake == (DisplayFakeMode() >= 0);
+	return Ok;
+}
+
+static BOOL TabletWatch(void)
+{
+	wchar_t Path[MAX_PATH];
+	WIN32_FILE_ATTRIBUTE_DATA Info;
+	return TvDataPath(WATCH_FILE, Path, _countof(Path)) &&
+		GetFileAttributesExW(Path, GetFileExInfoStandard, &Info) && Info.nFileSizeLow == 1;
 }
 
 static HANDLE LockStream(void)
@@ -115,7 +188,12 @@ int StreamSettledTarget(const TV_CONFIG* Tv)
 	HANDLE Lock = LockStream();
 	if (!Lock) return(DISPLAY_TARGET_UNKNOWN);
 	int Target = DisplayCurrentTarget(Tv);
-	if (DisplayFakeMode() >= 0 && Tv->StreamOnTv && StreamPending()) Target = DISPLAY_TARGET_TV;
+	if (DisplayFakeMode() >= 0 && StreamPending())
+	{
+		STREAM_STATE State;
+		if (LoadState(&State) && State.Tablet) Target = DISPLAY_TARGET_VIRTUAL;
+		else if (Tv->StreamOnTv) Target = DISPLAY_TARGET_TV;
+	}
 	UnlockStream(Lock);
 	return(Target);
 }
@@ -130,39 +208,76 @@ static void NotifyWatcher(void)
 	}
 }
 
-static BOOL SleepRequested(void)
+BOOL StreamSleepRequested(void)
 {
 	return(FileExists(SLEEP_FILE));
 }
 
 typedef enum { END_SILENT, END_UNDO } END_REASON;
+static LONG EnsureTvOutput(const TV_CONFIG* Tv);
 
-// Only Sunshine's Undo hook can request power-on. An idle client, failed
-// handshake, host exit or sleep cleanup is never evidence of an explicit quit.
+static BOOL ReturnFromTablet(const TV_CONFIG* Tv, BOOL Fake, const TABLET_ID* Owned)
+{
+	if (Fake)
+	{
+		TvLog(L"Test mode: release tablet and return to TV.");
+		FrameGenFollowScreen(Tv);
+		return TRUE;
+	}
+	WindowLayoutBefore();
+	// Do not disconnect the last working screen if HDMI isn't available.
+	LONG Result = EnsureTvOutput(Tv);
+	BOOL Ok = Result == ERROR_SUCCESS && (!Owned || TabletRelease(Owned));
+	if (Ok && !DisplayTvIsOnly(Tv)) Ok = EnsureTvOutput(Tv) == ERROR_SUCCESS;
+	WindowLayoutAfter(FALSE);
+	if (Ok)
+	{
+		TvLog(L"Stream: TV output verified after tablet return.");
+		SteamFitBigPicture(SteamBigPictureWindow());
+		FrameGenFollowScreen(Tv);
+	}
+	else TvLog(L"Stream: TV return incomplete (route %ld). Keeping tablet ownership for retry.", Result);
+	return Ok;
+}
+
+// Power-on needs an explicit Undo or manual recovery. Never infer a
+// quit from an idle client, a failed handshake, host exit or sleep cleanup.
+static BOOL FinishSession(const TV_CONFIG* Tv, END_REASON Reason, STREAM_STATE State)
+{
+	BOOL Wake = Reason == END_UNDO && TvIsConfigured(Tv) &&
+		!StreamSleepRequested() && (State.Tablet || DisplayTvIsOnly(Tv));
+	BOOL Ready = TRUE;
+	if (Wake)
+	{
+		Sleep(750);
+		if (StreamSleepRequested()) return TRUE;
+		Ready = TvWakeUnless(Tv, 15000, L"stream ended", StreamSleepRequested);
+		if (Ready && State.Tablet && !State.Fake && !DisplayTargetConnected(Tv, TRUE) && !StreamSleepRequested())
+		{
+			TvSetInput(Tv);
+			// Power acknowledgement can precede the HDMI hotplug notification.
+			for (int i = 0; i < 20 && !StreamSleepRequested() && !DisplayTargetConnected(Tv, TRUE); i++)
+				Sleep(250);
+		}
+	}
+	if (Reason == END_UNDO && StreamSleepRequested()) return TRUE;
+	if (State.Tablet && !ReturnFromTablet(Tv, State.Fake, State.Panel.Device[0] ? &State.Panel : NULL)) return FALSE;
+	if (Wake && Ready) Ready = TvSelectPcUnless(Tv, L"stream ended", StreamSleepRequested);
+	if (Wake && !Ready && !StreamSleepRequested())
+		TvLog(L"Stream: TV power or HDMI %lu could not be confirmed.", Tv->HdmiPort);
+	if (Reason == END_UNDO && StreamSleepRequested()) return TRUE;
+	TvStreamClear();
+	ClearState();
+	TvLog(L"Stream: %s. Keeping the current Windows output.",
+		Reason == END_UNDO ? L"session ended" : L"guard cleared");
+	return Ready;
+}
+
 static BOOL Finish(const TV_CONFIG* Tv, END_REASON Reason)
 {
 	if (!StreamPending()) return TRUE;
 	STREAM_STATE State;
-	BOOL Wake = Reason == END_UNDO && LoadState(&State) && State.WakeOnEnd &&
-		TvIsConfigured(Tv) && !SleepRequested() && DisplayTvIsOnly(Tv);
-	BOOL Ready = TRUE;
-	if (Wake)
-	{
-		// Undo may race suspend. The power callback marks sleep without this mutex.
-		Sleep(750);
-		if (SleepRequested()) return TRUE;
-		Ready = TvWakeUnless(Tv, 15000, L"stream ended", SleepRequested) &&
-			TvSelectPcUnless(Tv, L"stream ended", SleepRequested);
-		if (!Ready && !SleepRequested())
-			TvLog(L"Stream: TV power or HDMI %lu could not be confirmed.", Tv->HdmiPort);
-	}
-	if (Reason == END_UNDO && SleepRequested()) return TRUE;
-	TvStreamClear();
-	Remove(STATE_FILE);
-	Remove(SLEEP_FILE);
-	TvLog(L"Stream: %s. Keeping the current Windows output.",
-		Reason == END_UNDO ? L"session ended" : L"guard cleared");
-	return Ready;
+	return LoadState(&State) && FinishSession(Tv, Reason, State);
 }
 
 // A network probe may finish after Undo has already powered the TV back on.
@@ -175,13 +290,13 @@ void StreamRecheck(const TV_CONFIG* Tv, ULONGLONG Started)
 	for (int i = 0; i < 10; i++)
 	{
 		Sleep(1000);
-		if (Started != FileTimeStamp(L"stream.active") || SleepRequested()) return;
+		if (Started != FileTimeStamp(L"stream.active") || StreamSleepRequested()) return;
 	}
 	if (!TvStreamHookIsSet() || !TvIsShowingPc(Tv)) return;
 	HANDLE Lock = LockStream();
 	if (!Lock) return;
 	if (Started == FileTimeStamp(L"stream.active") && TvStreamHookIsSet() &&
-		!SleepRequested() && TvIsShowingPcWithin(Tv, 500) && !SleepRequested())
+		!StreamSleepRequested() && TvIsShowingPcWithin(Tv, 500) && !StreamSleepRequested())
 		TvTurnOff(Tv, 3000, L"stream started, second check");
 	UnlockStream(Lock);
 }
@@ -270,7 +385,7 @@ static BOOL HostLaunchesBigPicture(void)
 }
 
 // The encoder request never selects a Windows display mode.
-static void DescribeClientMode(void)
+static void DescribeClientMode(BOOL Tablet)
 {
 	wchar_t Hdr[12];
 	DWORD Width = 0, Height = 0, Fps = 0;
@@ -286,8 +401,8 @@ static void DescribeClientMode(void)
 	DWORD Size = GetEnvironmentVariableW(L"SUNSHINE_CLIENT_HDR", Hdr, _countof(Hdr));
 	if (!Size || Size >= _countof(Hdr)) return;
 	BOOL HdrOn = _wcsicmp(Hdr, L"true") == 0 || wcscmp(Hdr, L"1") == 0;
-	TvLog(L"Stream: client requested %lux%lu at %lu FPS, HDR %s. Keeping TV display settings.",
-		Width, Height, Fps, HdrOn ? L"on" : L"off");
+	TvLog(L"Stream: client requested %lux%lu at %lu FPS, HDR %s. %s",
+		Width, Height, Fps, HdrOn ? L"on" : L"off", Tablet ? L"Using tablet profile." : L"Keeping TV display settings.");
 }
 
 static BOOL TvOutputActive(const TV_CONFIG* Tv)
@@ -305,7 +420,7 @@ static LONG EnsureTvOutput(const TV_CONFIG* Tv)
 	LONG Result = DisplaySwitch(Tv, TRUE, FALSE);
 	if (Result != ERROR_SUCCESS || Fake) return Result;
 	int Stable = 0;
-	for (int i = 0; i < 20 && !SleepRequested(); ++i)
+	for (int i = 0; i < 20; ++i)
 	{
 		Sleep(150);
 		Stable = DisplayTvIsOnly(Tv) ? Stable + 1 : 0;
@@ -316,7 +431,7 @@ static LONG EnsureTvOutput(const TV_CONFIG* Tv)
 
 static int CancelStart(const TV_CONFIG* Tv, LONG Error)
 {
-	TvLog(L"Stream: TV output not confirmed (%ld). Cancelling preparation.", Error);
+	TvLog(L"Stream: output not confirmed (%ld). Cancelling preparation.", Error);
 	WindowLayoutAfter(FALSE);
 	Remove(WATCH_FILE);
 	Finish(Tv, END_SILENT);
@@ -324,77 +439,138 @@ static int CancelStart(const TV_CONFIG* Tv, LONG Error)
 	return 1;
 }
 
-static int Begin(const TV_CONFIG* Tv, BOOL Resume)
+// Record the Windows device identity only after our own create request.
+// A panel that already existed at launch never enters this path.
+static LONG ConnectTablet(const TV_CONFIG* Tv, BOOL Create)
+{
+	BOOL Created;
+	LONG Result = TabletConnect(Tv, Create, &Created);
+	if (!Created) return Result;
+	STREAM_STATE State;
+	if (!LoadState(&State) || !State.Tablet) return ERROR_INVALID_DATA;
+	if (!State.Fake && !TabletIdentity(&State.Panel))
+	{
+		TvLog(L"Stream: cannot identify the newly created Zako display.");
+		return Result == ERROR_SUCCESS ? ERROR_NOT_FOUND : Result;
+	}
+	// Keep a separate copy so a missing or truncated session file is recoverable.
+	if (!SaveState(BACKUP_FILE, &State, TRUE) || !SaveState(STATE_FILE, &State, TRUE))
+	{
+		TvLog(L"Stream: cannot persist tablet recovery data.");
+		return ERROR_WRITE_FAULT;
+	}
+	return Result;
+}
+
+static int Begin(const TV_CONFIG* Tv, BOOL Resume, BOOL Tablet)
 {
 	BOOL Fake = DisplayFakeMode() >= 0;
 	BOOL WasTv = DisplayTvIsOnly(Tv);
 	BOOL HostLaunch = !Resume && HostLaunchesBigPicture();
+	BOOL ContinueTablet = FALSE;
+	if (!StreamPending() && FileExists(WATCH_FILE) && TabletWatch() != Tablet)
+	{
+		TvLog(L"Stream: an existing paused profile must be quit first.");
+		return 1;
+	}
 	if (StreamPending())
 	{
-		if (!SleepRequested() && TvStreamHookIsSet() && FileExists(WATCH_FILE) &&
-			(!Tv->StreamOnTv || TvOutputActive(Tv)))
+		STREAM_STATE Previous;
+		if (!LoadState(&Previous)) return 1;
+		if (HostReplaced(&Previous))
 		{
-			// Resume keeps the original wake eligibility. Only recheck power
-			// in case the user turned on this PC input during the pause.
-			if (Resume)
-			{
-				TvLog(L"Stream: client resumed; keeping the existing session.");
-				if (TvIsShowingPcWithin(Tv, 500) && !SleepRequested())
-					TvTurnOff(Tv, 3000, L"stream resumed");
-			}
-			return 0;
+			Remove(WATCH_FILE);
+			if (!Finish(Tv, END_SILENT)) return 1;
+			WasTv = DisplayTvIsOnly(Tv);
 		}
-		Finish(Tv, END_SILENT);
+		else if (Previous.Tablet != Tablet && FileExists(WATCH_FILE))
+		{
+			TvLog(L"Stream: end the current session before changing display profiles.");
+			return 1;
+		}
+		if (Previous.Tablet == Tablet && !StreamSleepRequested() && TvStreamHookIsSet() && FileExists(WATCH_FILE))
+		{
+			// Ordinary resumes must not switch, reopen Steam or restart LS.
+			if (Tablet ? (Fake || DisplayCurrentTarget(Tv) == DISPLAY_TARGET_VIRTUAL) :
+				(!Tv->StreamOnTv || TvOutputActive(Tv)))
+			{
+				if (Resume)
+				{
+					TvLog(L"Stream: client resumed; keeping the existing session.");
+					if (TvIsShowingPcWithin(Tv, 500) && !StreamSleepRequested())
+						TvTurnOff(Tv, 3000, L"stream resumed");
+				}
+				return 0;
+			}
+			ContinueTablet = Tablet;
+		}
+		if (!ContinueTablet && StreamPending() && (!Finish(Tv, END_SILENT) || StreamPending())) return 1;
+	}
+	if (Tablet && !ContinueTablet && (!DisplayTargetConnected(Tv, TRUE) || TabletAvailability() != ERROR_NOT_FOUND))
+	{
+		TvLog(L"Stream: no TV return path or tablet already in use. Leaving existing displays alone.");
+		return 1;
 	}
 	TvStreamSet();
-	if (!Tv->StreamOnTv && !TvAutomationAllowed(Tv) &&
+	if (!Tablet && !Tv->StreamOnTv && !TvAutomationAllowed(Tv) &&
 		!(TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) && TvIsShowingPc(Tv)))
 		return 0;
 
-	if (Tv->StreamOnTv || WasTv)
+	if (!ContinueTablet && (Tablet || Tv->StreamOnTv || WasTv))
 	{
-		STREAM_STATE State = { WasTv, Fake };
-		if (!SaveState(&State))
+		STREAM_STATE State = {0};
+		State.Version = STATE_VERSION;
+		State.Fake = Fake;
+		State.Tablet = Tablet;
+		if (!TvStreamHostIdentity(&State.HostPid, &State.HostCreated))
+			TvLog(L"Stream: host identity unavailable. Using host exit detection.");
+		if (!SaveState(STATE_FILE, &State, FALSE))
 		{
 			TvLog(L"Stream: could not record session. Leaving screens alone.");
 			TvStreamClear();
 			return 1;
 		}
-		if (!Mark(WATCH_FILE)) TvLog(L"Stream: cannot watch for reconnects.");
+		if (!WriteWatch(Tablet))
+		{
+			ClearState();
+			Remove(WATCH_FILE);
+			TvStreamClear();
+			return 1;
+		}
 		NotifyWatcher();
 	}
-	if (Tv->StreamOnTv)
+	if (Tablet || Tv->StreamOnTv)
 	{
-		if (!Resume) DescribeClientMode();
+		if (!Resume) DescribeClientMode(Tablet);
 		STREAM_APP App = {0};
 		if (!HostLaunch && !Fake) App = StreamForeground();
-		BOOL Change = !WasTv;
+		BOOL Change = Tablet || !WasTv;
 		if (Change)
 		{
 			WindowLayoutBefore();
-			LONG Error = EnsureTvOutput(Tv);
+			LONG Error = Tablet ? ConnectTablet(Tv, !ContinueTablet || TabletAvailability() == ERROR_NOT_FOUND) : EnsureTvOutput(Tv);
 			if (Error != ERROR_SUCCESS) return CancelStart(Tv, Error);
 		}
-		TvLog(Change ? L"Stream: switched to the TV output." : L"Stream: keeping the active TV output.");
-		if (SleepRequested()) return 0;
+		if (!Tablet) TvLog(Change ? L"Stream: switched to the TV output." : L"Stream: keeping the active TV output.");
+		if (StreamSleepRequested()) return 0;
 		BOOL EnteringXbox = !XboxModeQuery();
 		if (EnteringXbox && !XboxModeSet(TRUE, 5000))
 			TvLog(L"Stream: Xbox Mode not confirmed. Continuing with Steam Big Picture.");
-		if (SleepRequested()) return 0;
+		if (StreamSleepRequested()) return 0;
 		LASTINPUTINFO Before = { sizeof(Before) };
 		BOOL CheckFocus = App.Window && GetLastInputInfo(&Before);
 		if (!HostLaunch) OpenBigPicture(App, EnteringXbox);
 		else TvLog(L"Stream: Sunshine will launch Steam Big Picture.");
-		if (SleepRequested()) return 0;
+		if (StreamSleepRequested()) return 0;
 		if (!Fake)
 		{
 			if (Change || EnteringXbox) Sleep(600);
-			if (SleepRequested()) return 0;
-			if (!DisplayTvIsOnly(Tv))
+			if (StreamSleepRequested()) return 0;
+			if (Tablet ? !TabletActive(Tv) : !DisplayTvIsOnly(Tv))
 			{
 				if (!Change) WindowLayoutBefore();
 				Change = TRUE;
-				LONG Error = EnsureTvOutput(Tv);
+				LONG Error = Tablet ? ConnectTablet(Tv, FALSE) : EnsureTvOutput(Tv);
 				if (Error != ERROR_SUCCESS) return CancelStart(Tv, Error);
 			}
 			if (Change) SteamFitBigPicture(SteamBigPictureWindow());
@@ -413,14 +589,17 @@ static int Begin(const TV_CONFIG* Tv, BOOL Resume)
 	return 0;
 }
 
-int StreamStart(const TV_CONFIG* Tv)
+static int StartMode(const TV_CONFIG* Tv, BOOL Tablet)
 {
 	HANDLE Lock = LockStream();
 	if (!Lock) return(1);
-	int Result = Begin(Tv, FALSE);
+	int Result = Begin(Tv, FALSE, Tablet);
 	UnlockStream(Lock);
 	return(Result);
 }
+
+int StreamStart(const TV_CONFIG* Tv) { return StartMode(Tv, FALSE); }
+int StreamTabletStart(const TV_CONFIG* Tv) { return StartMode(Tv, TRUE); }
 
 // Compatibility with a running host that still caches the old apps.json.
 // New Desktop entries have no command. Idle clients must remain resumable;
@@ -439,30 +618,136 @@ int StreamDesktop(void)
 	return 0;
 }
 
-int StreamEnd(const TV_CONFIG* Tv)
+static int EndMode(const TV_CONFIG* Tv, BOOL Tablet)
 {
 	HANDLE Lock = LockStream();
 	if (!Lock) return(1);
+	STREAM_STATE State;
+	BOOL Known = LoadState(&State);
+	if (Known ? State.Tablet != Tablet : (FileExists(WATCH_FILE) && TabletWatch() != Tablet))
+	{
+		TvLog(L"Stream: ignored an Undo for a different profile.");
+		UnlockStream(Lock);
+		return 0;
+	}
+	// With both records lost, the matching hook and watch still authorize
+	// a return to TV, but cannot identify a panel for driver removal.
+	BOOL LostTablet = !Known && Tablet && TabletWatch() && TvStreamHookIsSet() &&
+		DisplayCurrentTarget(Tv) == DISPLAY_TARGET_VIRTUAL;
 	Remove(WATCH_FILE);
 	// Sunshine runs Undo synchronously before its capture loop has
 	// completely stopped. Defer TV power handling during sleep
 	// rather than blocking Undo across the next launch.
 	BOOL Ok = TRUE;
-	if (SleepRequested())
+	if (StreamSleepRequested())
 		TvLog(L"Stream: sleep Undo deferred to resident recovery after resume.");
-	else
-		Ok = Finish(Tv, TvStreamHookIsSet() ? END_UNDO : END_SILENT);
+	else if (LostTablet)
+	{
+		STREAM_STATE Lost = {0};
+		Lost.Tablet = TRUE;
+		Lost.Fake = DisplayFakeMode() >= 0;
+		Ok = FinishSession(Tv, END_UNDO, Lost);
+		if (!Ok && !StreamPending() && DisplayCurrentTarget(Tv) == DISPLAY_TARGET_VIRTUAL) Mark(STATE_FILE);
+	}
+	else if (Known)
+		Ok = FinishSession(Tv, TvStreamHookIsSet() ? END_UNDO : END_SILENT, State);
 	TvStreamClear();
 	UnlockStream(Lock);
 	NotifyWatcher();
 	return(Ok ? 0 : 1);
 }
 
+int StreamEnd(const TV_CONFIG* Tv) { return EndMode(Tv, FALSE); }
+int StreamTabletEnd(const TV_CONFIG* Tv) { return EndMode(Tv, TRUE); }
+
 // Never wait for another process's mutex, the shell, or the network in a power
 // callback. The watcher can finish the work after Windows has thawed the session.
 static volatile LONG Suspending;
 static volatile LONG64 IgnoreClientUntil;
 static volatile LONG64 ResumeTick;
+static volatile LONG64 RecoveryDue;
+
+// The stream mutex serializes the last identity/foreground check with new Do
+// and Undo commands. Only a saved panel identity authorizes driver removal.
+static BOOL RecoverOutput(const TV_CONFIG* Tv, BOOL Manual)
+{
+	if (Suspending) return FALSE;
+	STREAM_STATE State;
+	BOOL Known = LoadState(&State);
+	int Host = TvStreamHostState(NULL);
+	if (!Manual)
+	{
+		if (Known) return TRUE;
+		if (Host == TV_STREAM_HOST_CLIENT) return !StreamSleepRequested();
+		// No valid state, but a live host with both pause markers may still
+		// own a resumable session. Only an explicit request can override it.
+		if (Host == TV_STREAM_HOST_IDLE && FileExists(WATCH_FILE) &&
+			TvStreamHookIsSet() && !StreamSleepRequested()) return TRUE;
+	}
+
+	int Target = DisplayCurrentTarget(Tv);
+	if (Target == DISPLAY_TARGET_UNKNOWN) return FALSE;
+	if (Target != DISPLAY_TARGET_VIRTUAL)
+	{
+		if (!Manual && !Known && (StreamPending() || StreamSleepRequested()))
+		{
+			Remove(WATCH_FILE);
+			TvStreamClear();
+			ClearState();
+		}
+		return TRUE;
+	}
+	if (Manual && Known && !State.Tablet) return FALSE;
+	TvLog(L"Stream: %s TV recovery from Zako.", Manual ? L"manual" : L"orphaned output requires");
+	if (Manual)
+	{
+		// A failed silent return after resume can leave the sleep marker
+		// in place indefinitely if the TV only advertises HDMI when on.
+		if (Suspending) return FALSE;
+		Remove(SLEEP_FILE);
+		if (Suspending || StreamSleepRequested())
+		{
+			Mark(SLEEP_FILE);
+			return FALSE;
+		}
+		if (!Known)
+		{
+			ZeroMemory(&State, sizeof(State));
+			State.Tablet = TRUE;
+			State.Fake = DisplayFakeMode() >= 0;
+		}
+		Remove(WATCH_FILE);
+		BOOL Ok = FinishSession(Tv, END_UNDO, State);
+		if (!Ok && !StreamPending() && DisplayCurrentTarget(Tv) == DISPLAY_TARGET_VIRTUAL) Mark(STATE_FILE);
+		TvStreamClear();
+		NotifyWatcher();
+		return Ok;
+	}
+	// With neither valid record, never issue a driver destroy command.
+	BOOL Ok = ReturnFromTablet(Tv, DisplayFakeMode() >= 0, NULL);
+	if (Ok)
+	{
+		Remove(WATCH_FILE);
+		TvStreamClear();
+		ClearState();
+	}
+	return Ok;
+}
+
+BOOL StreamEmergencyTv(const TV_CONFIG* Tv)
+{
+	HANDLE Lock = LockStream();
+	if (!Lock) return FALSE;
+	BOOL Ok = RecoverOutput(Tv, TRUE);
+	UnlockStream(Lock);
+	return Ok;
+}
+
+static void ScheduleRecoveryCheck(DWORD Delay)
+{
+	InterlockedExchange64(&RecoveryDue, (LONG64)GetTickCount64() + Delay);
+	NotifyWatcher();
+}
 
 // Opt-in portable installation only. Never restart a service or launch an
 // arbitrary process found by name. The normal Windows launch policy applies.
@@ -582,10 +867,17 @@ BOOL StreamSuspend(const TV_CONFIG* Tv, BOOL* FollowOnWake)
 	InterlockedExchange(&Suspending, TRUE);
 	if (FollowOnWake) *FollowOnWake = FALSE;
 	if (Tv) RememberHostLog();
-	if (!StreamPending()) return(FALSE);
+	if (!StreamPending() && !TabletWatch()) return(FALSE);
 	if (!Mark(SLEEP_FILE)) TvLog(L"Stream: failed to record sleep.");
-	// The TV remains selected, including after waking from this stream.
-	if (Tv && FollowOnWake) *FollowOnWake = TvAutomationAllowed(Tv);
+	// A tablet session returns to the TV on wake, even when it started
+	// at the desk. The caller still checks user presence and reconnection.
+	if (Tv && FollowOnWake)
+	{
+		STREAM_STATE State;
+		BOOL Tablet = LoadState(&State) ? State.Tablet : TabletWatch();
+		*FollowOnWake = Tablet ?
+			TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) : TvAutomationAllowed(Tv);
+	}
 	NotifyWatcher();
 	return(TRUE);
 }
@@ -596,7 +888,7 @@ void StreamResume(void)
 	InterlockedExchange64(&ResumeTick, Now);
 	InterlockedExchange64(&IgnoreClientUntil, Now + 20000);
 	InterlockedExchange(&Suspending, FALSE);
-	NotifyWatcher();
+	ScheduleRecoveryCheck(3000);
 }
 
 static TV_CONFIG CurrentSettings(void)
@@ -614,7 +906,7 @@ static TV_CONFIG CurrentSettings(void)
 
 // A Sunshine app can stay launched across several client connections. After a
 // disconnect keep watching until Undo, so a resume without a Do works as well.
-// No process/port scans are done outside a session.
+// Outside a session the worker sleeps after a single startup or wake check.
 static DWORD WINAPI WatchThread(void* Parameter)
 {
 	HANDLE Event = (HANDLE)Parameter;
@@ -633,6 +925,11 @@ static DWORD WINAPI WatchThread(void* Parameter)
 		BOOL Pending = Stamp != 0;
 		if (Session != Stamp)
 		{
+			if (Pending && Observed)
+			{
+				CloseHandle(Observed);
+				Observed = NULL;
+			}
 			Session = Stamp;
 			if (Pending && !Observed && HostExe[0])
 			{
@@ -648,7 +945,18 @@ static DWORD WINAPI WatchThread(void* Parameter)
 			CloseHandle(Observed);
 			Observed = NULL;
 		}
-		if (!Pending && !FileExists(WATCH_FILE))
+		LONG64 Due = InterlockedCompareExchange64(&RecoveryDue, 0, 0);
+		if (Due && !Suspending && (LONG64)GetTickCount64() >= Due &&
+			InterlockedCompareExchange64(&RecoveryDue, 0, Due) == Due)
+		{
+			HANDLE Lock = LockStream();
+			TV_CONFIG Current = CurrentSettings();
+			BOOL Done = Lock && RecoverOutput(&Current, FALSE);
+			if (Lock) UnlockStream(Lock);
+			if (!Done) ScheduleRecoveryCheck(5000);
+			continue;
+		}
+		if (!Pending && !Due && !FileExists(WATCH_FILE))
 		{
 			// The host may crash just after closing the old session on wake.
 			HANDLE Waits[] = { Event, Observed };
@@ -695,7 +1003,7 @@ static DWORD WINAPI WatchThread(void* Parameter)
 			Seen = TRUE;
 		}
 		// UDP sockets close on pause too. Never discard the guard or the
-		// original WakeOnEnd decision while the Sunshine app can resume.
+		// session profile while the Sunshine app can resume.
 		if (Pending && !Sleeping && !Paused && Host == TV_STREAM_HOST_IDLE &&
 			Now - Last >= (Seen ? 1800ULL : 45000ULL))
 		{
@@ -705,8 +1013,13 @@ static DWORD WINAPI WatchThread(void* Parameter)
 		if (Host != TV_STREAM_HOST_NONE) HostGone = 0;
 		else if (!HostGone) HostGone = Now;
 		BOOL Exited = HostGone && Now - HostGone >= 1800;
+		// A replacement host may start before even one poll sees an empty
+		// process list. Never infer an exit just from the client going idle.
+		STREAM_STATE Bound;
+		BOOL Replaced = Pending && !Client && Host == TV_STREAM_HOST_IDLE &&
+			LoadState(&Bound) && HostReplaced(&Bound);
 		BOOL Cleanup = Pending && !FileExists(WATCH_FILE) && !TvStreamHookIsSet();
-		BOOL Ended = Pending && (Sleeping || Cleanup || Exited);
+		BOOL Ended = Pending && (Sleeping || Cleanup || Exited || Replaced);
 		BOOL Resume = (!Pending || Paused) && Client && Now >= (ULONGLONG)InterlockedCompareExchange64(&IgnoreClientUntil, 0, 0);
 		if (Ended || Resume)
 		{
@@ -716,17 +1029,34 @@ static DWORD WINAPI WatchThread(void* Parameter)
 				TV_CONFIG Tv = CurrentSettings();
 
 				if (Ended && !Suspending && SessionTime() == Session &&
-					(SleepRequested() == Sleeping) &&
+					(StreamSleepRequested() == Sleeping) &&
 					(Sleeping || Cleanup || TvStreamHostState(NULL) != TV_STREAM_HOST_CLIENT))
 				{
-					if (Exited) TvLog(L"Stream: Sunshine stopped, clearing stream guard.");
-					Finish(&Tv, END_SILENT);
-					if (Exited && TvStreamHostState(NULL) == TV_STREAM_HOST_NONE) Remove(WATCH_FILE);
+					// Revalidate under the lock. A new Do may have superseded
+					// the old owner, or a client may already be streaming.
+					if (Replaced && (!LoadState(&Bound) || !HostReplaced(&Bound)))
+					{
+						UnlockStream(Lock);
+						continue;
+					}
+					if (Exited || Replaced)
+					{
+						TvLog(L"Stream: Sunshine %s, retiring the old session.", Replaced ? L"restarted" : L"stopped");
+						Remove(WATCH_FILE);
+						TvStreamClear();
+					}
+					BOOL Finished = LoadState(&Bound) ? Finish(&Tv, END_SILENT) : RecoverOutput(&Tv, FALSE);
+					if (!Finished && StreamPending())
+					{
+						UnlockStream(Lock);
+						WaitForSingleObject(Event, 5000);
+						continue;
+					}
 				}
-				else if (Resume && !Suspending && SessionTime() == Session && !SleepRequested() && FileExists(WATCH_FILE) &&
+				else if (Resume && !Suspending && SessionTime() == Session && !StreamSleepRequested() && FileExists(WATCH_FILE) &&
 					TvStreamHostState(NULL) == TV_STREAM_HOST_CLIENT)
 				{
-					if (Begin(&Tv, TRUE) == 0)
+					if (Begin(&Tv, TRUE, TabletWatch()) == 0)
 					{
 						Session = SessionTime();
 						Paused = FALSE;
@@ -751,6 +1081,7 @@ static DWORD WINAPI WatchThread(void* Parameter)
 void StreamWatchStart(void)
 {
 	ConfigureHostRecovery();
+	ScheduleRecoveryCheck(3000);
 	// No launch can survive sign-out. Recover a previous session without a TV wake.
 	wchar_t Path[MAX_PATH];
 	WIN32_FILE_ATTRIBUTE_DATA Info;
