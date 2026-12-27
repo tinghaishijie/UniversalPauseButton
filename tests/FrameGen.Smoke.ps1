@@ -5,7 +5,7 @@
 #
 # CouchSwitch may keep running: only one-shot commands are used. What the running app adds
 # (waiting for Game Bar to close, the widget's state file), the restart of Lossless Scaling
-# and the rate following a screen switch are not covered here.
+# and real display changes are not covered here.
 param(
     [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
 )
@@ -26,7 +26,7 @@ function Check([string]$Name, $Ok) {
     if ($Ok) { "  PASS  $Name" } else { "  FAIL  $Name"; $script:Failed++ }
 }
 function Run([string]$Arguments) {
-    (Start-Process -FilePath $Executable -ArgumentList $Arguments -PassThru -Wait).ExitCode
+    (Start-Process -FilePath $Executable -ArgumentList $Arguments -WindowStyle Hidden -PassThru -Wait).ExitCode
 }
 function LastLine { if (Test-Path $Log) { @(Get-Content $Log -Encoding UTF8)[-1] } else { '' } }
 # A settings file the way Lossless Scaling writes it. $Hotkey $null leaves the two values out.
@@ -111,6 +111,57 @@ try {
     Check 'a rate out of range is refused' ((Run '--framegen-target 5') -eq 2 -and (Targets) -eq '60,60')
     Remove-Item $Settings, ($Settings + '.couchswitch.bak')
     Check 'not installed: nothing to do' ((Run '--framegen-target 60') -eq 1 -and -not (Test-Path $Settings))
+
+    'Per-display HDR and FPS'
+    $root = 'HKCU:\Software\CouchSwitchTvTest'
+    if (Test-Path $root) { throw 'Private test registry is already in use.' }
+    New-Item -Path $root | Out-Null
+    try {
+        $env:COUCHSWITCH_TV_TEST_REGISTRY = '1'
+        $env:COUCHSWITCH_FAKE_STREAM = Join-Path $Dir 'stream.client'
+        $env:COUCHSWITCH_FAKE_TV_MODE = '1'
+        $key = "$root\Software\CouchSwitch"
+        $snapshot = Join-Path $Dir 'stream.display'
+        function SetOption($Name, $Value) {
+            New-ItemProperty -Path $key -Name $Name -Value $Value -PropertyType DWord -Force | Out-Null
+        }
+        function HdrValues {
+            (([xml][IO.File]::ReadAllText($Settings)).Settings.GameProfiles.Profile |
+                ForEach-Object { $_.HdrSupport }) -join ','
+        }
+        WriteProfiles '59.94', '60'
+        $xml = [IO.File]::ReadAllText($Settings).Replace('</Profile>', '<HdrSupport>false</HdrSupport></Profile>')
+        [IO.File]::WriteAllText($Settings, $xml)
+        Check 'HDR is opt-in even for a named screen' ((Run '--framegen-target tv') -eq 1 -and (HdrValues) -eq 'false,false')
+        if (-not (Test-Path $key)) { throw 'Registry isolation unavailable.' }
+        SetOption LsHdrFollowsScreen 1
+        Check 'TV changes only HDR when FPS already matches' ((Run '--framegen-target follow') -eq 0 -and (HdrValues) -eq 'true,true' -and (Targets) -eq '59.94,60')
+        Check 'exactly the HDR settings changed' ([IO.File]::ReadAllText($Settings) -ceq $xml.Replace('>false<','>true<'))
+        Check 'check reports HDR' ((Run '--framegen-check') -eq 0 -and (LastLine) -match 'HDR: on')
+        Check 'repeat does not restart LS' ((Run '--framegen-target follow') -eq 1)
+        $env:COUCHSWITCH_FAKE_TV_MODE = '0'
+        Check 'monitor turns HDR off without following FPS' ((Run '--framegen-target follow') -eq 0 -and [IO.File]::ReadAllText($Settings) -ceq $xml)
+        SetOption LsTargetFollowsScreen 1
+        SetOption TvStreamOnTv 1
+        SetOption LsTargetOnTv 75
+        New-Item -ItemType File -Path $snapshot | Out-Null
+        Check 'stream uses the TV profile' ((Run '--framegen-target follow') -eq 0 -and (HdrValues) -eq 'true,true' -and (Targets) -eq '75,75')
+        Check 'one backup holds both original settings' ([IO.File]::ReadAllText($Settings + '.couchswitch.bak') -ceq $xml)
+        Remove-Item -LiteralPath $snapshot
+        Check 'manually selecting the monitor changes both' ((Run '--framegen-target follow') -eq 0 -and (HdrValues) -eq 'false,false' -and (Targets) -eq '144,144')
+        SetOption LsHdrOnMonitor 1
+        Check 'monitor override works at unchanged FPS' ((Run '--framegen-target monitor') -eq 0 -and (HdrValues) -eq 'true,true')
+        Check 'numeric FPS leaves HDR alone' ((Run '--framegen-target 90') -eq 0 -and (HdrValues) -eq 'true,true')
+        WriteProfiles '90', '90'
+        Check 'omitted HDR is added to each profile' ((Run '--framegen-target tv') -eq 0 -and (HdrValues) -eq 'true,true')
+        $bad = $xml.Replace('</HdrSupport>', '')
+        [IO.File]::WriteAllText($Settings, $bad)
+        Check 'incomplete HDR does not cause a partial write' ((Run '--framegen-target tv') -eq 2 -and [IO.File]::ReadAllText($Settings) -ceq $bad)
+    }
+    finally {
+        Remove-Item Env:\COUCHSWITCH_TV_TEST_REGISTRY, Env:\COUCHSWITCH_FAKE_STREAM, Env:\COUCHSWITCH_FAKE_TV_MODE -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
 
     'Game Bar in front'
     WriteSettings 'S' 'Alt Control'

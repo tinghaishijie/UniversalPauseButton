@@ -44,6 +44,11 @@ namespace CouchSwitch.Widget
         private const string VolumeUpEventName = "Global\\CouchSwitchVolumeUp";
         private const string MuteEventName = "Global\\CouchSwitchMute";
         private const string FrameGenEventName = "Global\\CouchSwitchFrameGen";
+        private const string AspectEvent = "Global\\CouchSwitchAspect";
+        private int _aspectMode = -1;
+        private uint _aspectPid;
+        private int _gameKind;
+        private long _aspectSeen = -1;
         private const string StateFileName = "state.dat";
         private bool _syncPending;
         private const string LaunchUri = "couchswitch:launch";
@@ -175,6 +180,20 @@ namespace CouchSwitch.Widget
             ApplyTheme(ElementTheme.Dark, 1.0);
 
             FrameGenButton.XYFocusDown = PauseButton;
+            AspectTitle.Text = T("Game window", "游戏窗口");
+            NativeText.Text = T("Native", "原生全屏");
+            OriginalText.Text = T("Off", "不干预");
+            MarkButton.Content = T("Mark as game", "标记为游戏");
+            UnmarkButton.Content = T("Unmark", "取消标记");
+            MarkButton.XYFocusUp = UnmarkButton.XYFocusUp = PauseButton;
+            MarkButton.XYFocusDown = SwitchButton;
+            NativeButton.XYFocusRight = OriginalButton;
+            OriginalButton.XYFocusLeft = NativeButton;
+            foreach (var button in new[] { NativeButton, OriginalButton })
+            {
+                button.XYFocusUp = PauseButton;
+                button.XYFocusDown = SwitchButton;
+            }
             SwitchButton.XYFocusUp = PauseButton;
             SwitchButton.XYFocusDown = MuteButton;
             VolumeDownButton.XYFocusDown = SyncButton;
@@ -186,9 +205,12 @@ namespace CouchSwitch.Widget
             // Older Game Bar sessions can retain the old widget height.
             SizeChanged += (s, e) =>
             {
-                bool compact = e.NewSize.Height < 376;
-                ActionRows.RowSpacing = FirstRows.Spacing = compact ? 6 : 16;
-                ActionRows.Padding = new Thickness(24, 8, 24, compact ? 6 : 20);
+                bool compact = e.NewSize.Height < 436;
+                ActionRows.RowSpacing = FirstRows.Spacing = compact ? 6 : 14;
+                ActionRows.Padding = new Thickness(24, 8, 24, compact ? 6 : 16);
+                double h = e.NewSize.Height < 392 ? 40 : 48;
+                FrameGenButton.Height = PauseButton.Height = SwitchButton.Height = SyncButton.Height = h;
+                VolumeDownButton.Height = MuteButton.Height = VolumeUpButton.Height = h;
             };
             MuteText.Text = T("Mute TV", "电视静音");
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(VolumeDownButton, T("TV volume down", "电视音量减"));
@@ -272,6 +294,7 @@ namespace CouchSwitch.Widget
             BackgroundLayer.Background = theme == ElementTheme.Light ? LightBackground : DarkBackground;
             BackgroundLayer.Opacity = opacity;
             ApplyPausedLook();
+            ApplyAspectLook();
             ApplyOnLook(FrameGenButton, FrameGenOnPlate, FrameGenContent, _frameGenState == FrameGenOn);
         }
 
@@ -500,6 +523,8 @@ namespace CouchSwitch.Widget
                 // Line 7: the frame generation row, "state number result". An app that
                 // predates the row does not write it, and the row is then not shown.
                 string frameGenReport = string.Empty;
+                string aspectReport = string.Empty, game = string.Empty;
+                int gameKind = 1; // 1.8.0 only publishes recognized games.
 
                 try
                 {
@@ -538,6 +563,12 @@ namespace CouchSwitch.Widget
                     if (lines.Length > 6)
                     {
                         frameGenReport = lines[6].Trim();
+                    }
+                    if (lines.Length >= 9)
+                    {
+                        aspectReport = lines[7].Trim();
+                        game = lines[8].Trim();
+                        if (lines.Length >= 10) int.TryParse(lines[9], out gameKind);
                     }
                 }
                 catch (System.IO.FileNotFoundException)
@@ -585,6 +616,7 @@ namespace CouchSwitch.Widget
                 UpdateSwitchButton(exists, screen, switching);
                 UpdateVolumeRow(exists && tvReady, volumeReport);
                 UpdateFrameGenRow(exists ? frameGenReport : string.Empty);
+                UpdateAspectRow(exists ? aspectReport : string.Empty, game, gameKind);
 
                 if (_transientStatus != null && DateTime.UtcNow < _transientUntil)
                 {
@@ -964,6 +996,85 @@ namespace CouchSwitch.Widget
             }
 
             // Look for the outcome more often for the next few seconds.
+            _fastTicksLeft = FastPollTicks;
+            _timer.Interval = TimeSpan.FromMilliseconds(FastPollMs);
+        }
+
+        private void ApplyAspectLook()
+        {
+            ApplyOnLook(NativeButton, NativePlate, NativeContent, _aspectMode == 3 || _aspectMode == 1);
+            ApplyOnLook(OriginalButton, OriginalPlate, OriginalContent, _aspectMode == 2 || _aspectMode == 0);
+        }
+
+        private void UpdateAspectRow(string report, string game, int gameKind)
+        {
+            string[] fields = report.Split(' ');
+            uint pid = 0;
+            int mode = 0, result = 0;
+            long sequence = 0;
+            bool valid = fields.Length == 4 && uint.TryParse(fields[0], out pid) &&
+                int.TryParse(fields[1], out mode) && mode >= 0 && mode <= 3 &&
+                long.TryParse(fields[2], out sequence) && int.TryParse(fields[3], out result);
+            bool target = valid && pid != 0 && game.Length > 0 && gameKind >= 1 && gameKind <= 3;
+            bool candidate = target && gameKind == 2;
+            bool manual = target && gameKind == 3;
+            bool enabled = target && !candidate;
+            AspectRow.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
+            _aspectPid = target ? pid : 0;
+            _gameKind = gameKind;
+            AspectGame.Text = target ? game : T("No game detected", "未识别到游戏");
+            MarkButton.Visibility = candidate ? Visibility.Visible : Visibility.Collapsed;
+            AspectChoices.Visibility = candidate ? Visibility.Collapsed : Visibility.Visible;
+            UnmarkButton.Visibility = manual ? Visibility.Visible : Visibility.Collapsed;
+            NativeButton.IsEnabled = OriginalButton.IsEnabled = enabled;
+            _aspectMode = enabled ? mode : -1;
+            ApplyAspectLook();
+            Button selected = mode == 2 || mode == 0 ? OriginalButton : NativeButton;
+            UnmarkButton.XYFocusDown = selected;
+            NativeButton.XYFocusUp = OriginalButton.XYFocusUp =
+                manual ? UnmarkButton : PauseButton;
+            PauseButton.XYFocusDown = candidate ? MarkButton : enabled ? selected : SwitchButton;
+            SwitchButton.XYFocusUp = candidate ? MarkButton : enabled ? selected : PauseButton;
+            if (!valid) { _aspectSeen = -1; return; }
+            if (_aspectSeen >= 0 && _aspectSeen != sequence && sequence > 0)
+            {
+                if (result == 1) ShowError(T("Game changed. Select again.", "前台游戏已变化，请重新选择。"));
+                else if (result == 2) ShowError(T("Couldn't save this setting.", "无法保存窗口设置。"));
+                else if (result == 3) ShowStatus(T("Saved. Use Windowed mode in the game.", "已保存，请在游戏内选择窗口模式。"), 6);
+                else if (result == 4) ShowError(T("Window did not resize. Check Windowed mode.", "窗口调整失败，请检查游戏的窗口模式。"));
+                else if (result == 5) ShowStatus(T("Game marked. Choose a window mode.", "已标记为游戏，可选择窗口模式。"), 4);
+                else if (result == 6) ShowStatus(T("Game mark and custom mode removed.", "已取消标记并清除该程序的画面设置。"), 4);
+                else ShowStatus(mode == 2 ? T("Saved. The game controls its window.", "已保存，由游戏管理窗口。")
+                                          : T("Saved. Return to the game to apply.", "已保存，返回游戏后生效。"), 4);
+            }
+            _aspectSeen = sequence;
+        }
+
+        private void Aspect_Click(object sender, RoutedEventArgs e)
+        {
+            if (_aspectPid == 0) return;
+            // Avoid applying a click made while a pinned widget still showed an old game.
+            try
+            {
+                var lines = System.IO.File.ReadAllLines(_stateFilePath);
+                uint pid;
+                if (lines.Length < 9 || !uint.TryParse(lines[7].Split(' ')[0], out pid) ||
+                    pid != _aspectPid || lines[8].Trim() != AspectGame.Text ||
+                    (lines.Length >= 10 && lines[9].Trim() != _gameKind.ToString()))
+                {
+                    ShowError(T("Game changed. Select again.", "前台游戏已变化，请重新选择。"));
+                    return;
+                }
+            }
+            catch (Exception) { ShowError(T("Game unavailable. Try again.", "暂时无法确认游戏，请重试。")); return; }
+            string choice = sender == MarkButton ? "Mark" : sender == UnmarkButton ? "Unmark" :
+                sender == OriginalButton ? "Off" : "Native";
+            int error;
+            if (!Signal(AspectEvent + choice, out error) || error != 0)
+            {
+                ShowError(T("Can't reach CouchSwitch.", "无法联系 CouchSwitch。"));
+                return;
+            }
             _fastTicksLeft = FastPollTicks;
             _timer.Interval = TimeSpan.FromMilliseconds(FastPollMs);
         }

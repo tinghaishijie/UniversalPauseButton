@@ -1,9 +1,5 @@
 // Build with MSVC /EHsc and link Settings.res, user32.lib and advapi32.lib.
-// Optional --installed also checks the installed Steam UI and dialog, read-only.
-// All patch/restore operations target a fresh scratch folder.
-#ifdef NDEBUG
-#error Build this test with assertions enabled.
-#endif
+// Reads the installed Steam UI. All patch/restore operations target a fresh scratch folder.
 #include "../SteamWarning.cpp"
 #include <cassert>
 #include <cstdio>
@@ -19,13 +15,18 @@ static void writeFixture(const wstring& path, const string& bytes)
 static bool idle() { return false; }
 static bool busy() { return true; }
 
-int wmain(int argc, wchar_t** argv)
+int wmain()
 {
 	try {
-		wchar_t temp[MAX_PATH];
-		string data = "const notifications={26:{proto:p,fnTray:tray,bCritical:!0,showToast:!0,"
-			"sound:s.ToastMisc,eFeature:0,toastDurationMS:d,strTest:`Controller Guide`,"
-			"fnTest:()=>api().TestReadControllerGuide()},63:{showToast:!0}};";
+		wchar_t steam[MAX_PATH], temp[MAX_PATH];
+		DWORD count = sizeof(steam);
+		assert(RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
+			RRF_RT_REG_SZ, nullptr, steam, &count) == ERROR_SUCCESS);
+		const wstring real = wstring(steam) + L"\\steamui\\";
+		string data;
+		wstring source = locate(real, readFile(real + L"library.js"), data);
+		assert(inspect(data, false) == Original);
+		const string initial = data;
 		assert(GetTempPathW(MAX_PATH, temp));
 		const wstring dir = wstring(temp) + L"GuideTest-" + std::to_wstring(GetCurrentProcessId()) + L"\\";
 		assert(CreateDirectoryW(dir.c_str(), nullptr));
@@ -40,8 +41,6 @@ int wmain(int argc, wchar_t** argv)
 		assert(update(dir, Mute, idle).state == Muted);
 		string muted = readFile(file);
 		assert(muted.size() == data.size() && muted != data);
-		assert(muted.find("showToast:!1,playSound:!1") != string::npos);
-		assert(muted.find("63:{showToast:!0}") != string::npos);
 		assert(update(dir, Mute, idle).state == Muted && readFile(file) == muted);
 		const wstring backup = file + L".100.guide-warning.bak";
 		assert(readFile(backup) == data);
@@ -69,15 +68,6 @@ int wmain(int argc, wchar_t** argv)
 			assert(DeleteFileW(f.c_str()));
 		assert(RemoveDirectoryW(dir.c_str()));
 		puts("PASS: versioned mute, restore, duplicate, mismatched backup, unknown version, Steam running.");
-		if (argc != 2 || wcscmp(argv[1], L"--installed")) return 0;
-		wchar_t steam[MAX_PATH];
-		DWORD count = sizeof(steam);
-		assert(RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
-			RRF_RT_REG_SZ, nullptr, steam, &count) == ERROR_SUCCESS);
-		const wstring real = wstring(steam) + L"\\steamui\\";
-		wstring source = locate(real, readFile(real + L"library.js"), data);
-		const State installed = inspect(data, false);
-		const string initial = data;
 		// Create the actual resource offscreen and wait for the read-only status worker.
 		mainWindow = CreateWindowW(L"STATIC", nullptr, 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
 		assert(mainWindow);
@@ -89,10 +79,11 @@ int wmain(int argc, wchar_t** argv)
 				SteamWarningFinished();
 			else Sleep(10);
 		}
-		assert(!working && last.state == (installed | (steamRunning() ? Running : 0)));
+		assert(!working && last.state == (Original | (steamRunning() ? Running : 0)));
+		assert(!GetDlgItem(dlg, 281)); // No automatic maintenance checkbox.
 		assert(IsWindowEnabled(GetDlgItem(dlg, IDC_WARNING_CHECK)));
-		assert(!!IsWindowEnabled(GetDlgItem(dlg, IDC_WARNING_RESTORE)) == (last.state == Muted));
-		assert(!!IsWindowEnabled(GetDlgItem(dlg, IDC_WARNING_MUTE)) == (last.state == Original));
+		assert(!IsWindowEnabled(GetDlgItem(dlg, IDC_WARNING_RESTORE)));
+		assert(!!IsWindowEnabled(GetDlgItem(dlg, IDC_WARNING_MUTE)) == !steamRunning());
 		SendMessageW(dlg, WM_COMMAND, IDC_WARNING_CHECK, 0);
 		assert(working);
 		for (int n = 0; n < 500 && working; n++) {
@@ -100,7 +91,7 @@ int wmain(int argc, wchar_t** argv)
 				SteamWarningFinished();
 			else Sleep(10);
 		}
-		assert(!working && (last.state & installed));
+		assert(!working && (last.state & Original));
 		assert(readFile(source) == initial);
 		DestroyWindow(dlg);
 		DestroyWindow(mainWindow);

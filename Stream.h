@@ -8,7 +8,7 @@ BOOL StreamPending(void);
 void StreamRecheck(const TV_CONFIG* Tv, ULONGLONG Started);
 int StreamSettledTarget(const TV_CONFIG* Tv);
 // Returns whether this sleep ended a stream. FollowOnWake is based on the
-// pre-stream physical output and survives an Undo before the user wakes.
+// selected physical output and survives an Undo before the user wakes.
 BOOL StreamSuspend(const TV_CONFIG* Tv, BOOL* FollowOnWake);
 void StreamResume(void);
 void StreamWaitForLaunch(void);

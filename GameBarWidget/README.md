@@ -1,7 +1,7 @@
 # CouchSwitch — Xbox Game Bar widget
 
 The [Xbox Game Bar](https://learn.microsoft.com/gaming/game-bar/) widget puts frame
-generation first, followed by Pause / Resume, the display switch, TV volume and Sync game library.
+generation first, followed by Pause / Resume, game window, the display switch, TV volume and Sync game library.
 If Lossless Scaling is not installed, Pause becomes the first button. Game Bar
 widgets receive controller navigation in Xbox Mode. The keyboard pause hotkey
 also works independently of the widget.
@@ -19,7 +19,13 @@ main app's message loop toggles the pause state — exactly as if you had presse
 hotkey.
 
 **The main CouchSwitch app must be running** (with `WidgetPause` enabled, which
-is the default) for the pause, display, volume and frame generation actions.
+is the default) for the pause, game window, display, volume and frame generation actions.
+
+## Game window
+
+Choose Native to fill the physical TV exactly or Off to keep the game's own window. Start with Windowed mode. Mark as game saves a rule by path. Unmark removes it. Known launchers and shell windows are excluded.
+
+The widget sends Global\CouchSwitchAspectNative or Global\CouchSwitchAspectOff after checking the target. The resident app validates the current process and window. Existing rules under HKCU\Software\CouchSwitch\StreamWindow16x9 and MarkedGames remain readable. A legacy 1 maps to Native (3). The default (0) and Off (2) leave the window alone. The widget reads the PID, mode, response sequence and result on line 8 of state.dat, followed by the executable name and detection kind.
 
 ## Sync game library
 

@@ -11,6 +11,7 @@ function Start-Desktop { Start-Process -FilePath $Executable -ArgumentList '--st
 function Check([string]$Label, [bool]$Valid) { if (!$Valid) {throw "FAIL $Label"}; "PASS $Label" }
 try {
     Write-Flag 'stream.active'
+    Write-Flag 'stream.watch'
     Write-Flag 'stream.display'
     $p = Start-Desktop
     Start-Sleep -Milliseconds 1350
@@ -21,20 +22,18 @@ try {
     Start-Sleep -Milliseconds 300
     Write-Flag 'client'
     Start-Sleep -Milliseconds 1200
-    Check 'short gap keeps the same virtual display' (!$p.HasExited)
+    Check 'short gap keeps Desktop running' (!$p.HasExited)
     Remove-Item -LiteralPath "$dir\client"
-    Check 'full disconnect ends Desktop before screen restoration' ($p.WaitForExit(1700) -and !$p.ExitCode)
-    Check 'leaves the snapshot for Undo' (Test-Path "$dir\stream.display")
+    Start-Sleep -Milliseconds 2600
+    Check 'normal disconnect keeps Desktop resumable' (!$p.HasExited)
+    Remove-Item -LiteralPath "$dir\stream.active","$dir\stream.display"
+    Start-Sleep -Milliseconds 1100
+    Check 'idle cleanup does not end a paused Desktop' (!$p.HasExited)
     Write-Flag 'client'
-    $p = Start-Desktop
-    Start-Sleep -Milliseconds 550
-    Write-Flag 'stream.sleep'
-    Check 'sleep ends Desktop even if Sunshine holds stale ports' ($p.WaitForExit(1200) -and !$p.ExitCode)
-    Remove-Item -LiteralPath "$dir\stream.sleep"
-    $p = Start-Desktop
-    Start-Sleep -Milliseconds 550
-    Write-Flag 'stream.display'
-    Check 'does not follow a replacement session' ($p.WaitForExit(1200) -and !$p.ExitCode)
+    Start-Sleep -Milliseconds 850
+    Check 'a second connection uses the same Desktop' (!$p.HasExited)
+    Remove-Item -LiteralPath "$dir\stream.watch"
+    Check 'explicit Undo releases the cached Desktop command' ($p.WaitForExit(2500) -and !$p.ExitCode)
 } finally {
     if ($p -and !$p.HasExited) { $p.Kill() }
     $env:COUCHSWITCH_FAKE_STREAM = $null

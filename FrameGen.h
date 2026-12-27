@@ -52,7 +52,7 @@ void FrameGenDescribe(wchar_t* Text, size_t TextCount);
 // Return the LS settings window to the tray without affecting a scaling overlay.
 BOOL FrameGenTray(void);
 
-// ---- the target frame rate follows the screen ----------------------------------
+// ---- target frame rate and HDR follow the screen ----------------------------------
 //
 // Lossless Scaling generates frames up to a target frame rate that is part of each of its
 // profiles: right for one screen (144 on a 144 Hz monitor), wasteful on another (a 60 Hz
@@ -72,8 +72,11 @@ BOOL FrameGenTray(void);
 // minute when Lossless Scaling has to be restarted.
 int FrameGenSetTarget(DWORD FramesPerSecond);
 
+// Named CLI targets force the rate. HDR always respects the user's opt-in.
+int FrameGenSetDisplay(const TV_CONFIG* Tv, int Screen, BOOL ForceRate);
+
 // What --framegen-target-elevated runs, with administrator rights: the part of
-// FrameGenSetTarget from ending Lossless Scaling onwards. Arguments: the frame rate and
+// FrameGenSetTarget from ending Lossless Scaling onwards. Arguments: the frame rate, HDR choice and
 // the path of the settings file.
 int FrameGenSetTargetElevated(const wchar_t* Arguments);
 

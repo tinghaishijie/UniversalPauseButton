@@ -151,6 +151,45 @@
                         </StackPanel>
                     </Grid>
                 </Button>
+                <StackPanel x:Name="AspectRow" Spacing="6" Visibility="Collapsed">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="AspectTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="AspectGame" Grid.Column="1" TextAlignment="Right"
+                                   FontSize="15" VerticalAlignment="Center" Foreground="{ThemeResource SecondaryText}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <Button x:Name="UnmarkButton" Grid.Column="2" Style="{StaticResource RowButton}"
+                                Visibility="Collapsed" FontSize="14" Height="26" Padding="8,0" Click="Aspect_Click" />
+                    </Grid>
+                    <Button x:Name="MarkButton" Style="{StaticResource RowButton}" Height="42"
+                            Visibility="Collapsed" Click="Aspect_Click" />
+                    <Grid x:Name="AspectChoices" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="NativeButton" Style="{StaticResource RowToggleButton}" Height="42" Click="Aspect_Click">
+                            <Grid>
+                                <Border x:Name="NativePlate" Style="{StaticResource OnPlate}" />
+                                <StackPanel x:Name="NativeContent" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock x:Name="NativeText" FontSize="16" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button x:Name="OriginalButton" Grid.Column="1" Style="{StaticResource RowToggleButton}" Height="42" Click="Aspect_Click">
+                            <Grid>
+                                <Border x:Name="OriginalPlate" Style="{StaticResource OnPlate}" />
+                                <StackPanel x:Name="OriginalContent" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock x:Name="OriginalText" FontSize="16" />
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+                </StackPanel>
             </StackPanel>
 
             <!-- Moves the picture between the desk monitor and the TV. Going to the TV also
