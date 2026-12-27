@@ -63,7 +63,7 @@ CAPTION "CouchSwitch window layout"
 FONT 9, "Segoe UI"
 BEGIN
     CONTROL "Adjust windows after switching displays", IDC_LAYOUT_ENABLE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 12, 308, 14
-    LTEXT "Keep windows on screen and remember their positions separately for the monitor, TV and virtual display while CouchSwitch runs.", -1, 26, 30, 292, 27
+    LTEXT "Keep windows on screen and remember their positions separately for the monitor and TV while CouchSwitch runs.", -1, 26, 30, 292, 27
     CONTROL "Fit borderless full-screen windows to the new display", IDC_LAYOUT_FULL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 60, 308, 14
     LTEXT "Only applies to windows that filled the previous screen. Turn this off if a game manages its own display size.", -1, 26, 78, 292, 26
     LTEXT "Excluded applications (one executable name per line)", -1, 14, 110, 308, 13
@@ -103,28 +103,21 @@ BEGIN
     CONTROL "Turn the TV off when the PC shuts down", IDC_TV_OFF_SHUTDOWN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 200, 290, 13
     CONTROL "Only in Xbox Mode with the TV as the only display", IDC_TV_XBOX_ONLY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 216, 290, 13
     GROUPBOX "Game streaming", -1, 10, 242, 310, 56
-    CONTROL "Zako display, Xbox Mode and Steam Big Picture", IDC_STREAM_VIRTUAL, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 254, 210, 13
-    CONTROL "HDR", IDC_STREAM_HDR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 254, 254, 54, 13
-    EDITTEXT IDC_STREAM_WIDTH, 20, 273, 32, 16, ES_NUMBER
-    LTEXT "x", -1, 56, 275, 8, 12
-    EDITTEXT IDC_STREAM_HEIGHT, 65, 273, 32, 16, ES_NUMBER
-    LTEXT "@", -1, 101, 275, 12, 12
-    EDITTEXT IDC_STREAM_HZ, 115, 273, 25, 16, ES_NUMBER
-    LTEXT "Hz", -1, 144, 275, 16, 12
-    PUSHBUTTON "Y700 Gen 3", IDC_STREAM_GEN3, 166, 273, 68, 16
-    PUSHBUTTON "Y700 Gen 5", IDC_STREAM_GEN5, 240, 273, 68, 16
+    CONTROL "Use the TV output for streaming", IDC_STREAM_TV, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 254, 288, 13
+    LTEXT "Keeps the current TV mode. If streaming starts on the monitor, switches to the TV and restores the monitor on disconnect.", -1, 20, 271, 288, 25
 
     LTEXT "The TV's monitor ID starts with:", -1, 14, 305, 130, 13
     EDITTEXT IDC_TV_MONITOR_ID, 148, 302, 50, 16, ES_AUTOHSCROLL | ES_UPPERCASE
-    CONTROL "Lossless Scaling: match target FPS to display (restarts app)", IDC_LS_TARGET_FOLLOWS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 326, 302, 13
-    LTEXT "TV:", -1, 25, 347, 18, 13
-    EDITTEXT IDC_LS_TARGET_TV, 45, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT "Monitor:", -1, 91, 347, 38, 13
-    EDITTEXT IDC_LS_TARGET_MONITOR, 132, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT "Virtual display:", -1, 178, 347, 58, 13
-    EDITTEXT IDC_LS_TARGET_VIRTUAL, 239, 344, 30, 16, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT "FPS", -1, 275, 347, 32, 13
-    LTEXT "", IDC_TV_STATUS, 14, 372, 302, 22
+    GROUPBOX "Lossless Scaling (restarts when settings change)", -1, 10, 320, 310, 61
+    CTEXT "TV", -1, 138, 330, 46, 12
+    CTEXT "Monitor", -1, 219, 330, 58, 12
+    CONTROL "Match target FPS", IDC_LS_TARGET_FOLLOWS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 345, 98, 13
+    EDITTEXT IDC_LS_TARGET_TV, 146, 343, 30, 16, ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER
+    EDITTEXT IDC_LS_TARGET_MONITOR, 233, 343, 30, 16, ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER
+    CONTROL "Match HDR", IDC_LS_HDR_FOLLOWS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 362, 98, 13
+    CONTROL "TV HDR", IDC_LS_HDR_TV, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 139, 362, 48, 13
+    CONTROL "Monitor HDR", IDC_LS_HDR_MONITOR, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 217, 362, 72, 13
+    LTEXT "", IDC_TV_STATUS, 14, 382, 302, 19
     DEFPUSHBUTTON "OK", IDOK, 186, 402, 64, 16
     PUSHBUTTON "Cancel", IDCANCEL, 256, 402, 64, 16
 END

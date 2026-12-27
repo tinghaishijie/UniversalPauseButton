@@ -30,6 +30,7 @@
 #include "BtWake.h"
 #include "Stream.h"
 #include "WindowLayout.h"
+#include "GameFit.h"
 #include "MonitorReturn.h"
 
 #pragma comment(lib, "shlwapi.lib")
@@ -86,6 +87,18 @@ typedef struct _TV_JOB
 } TV_JOB;
 HANDLE gSwitchSignalEvent = NULL;   // The Game Bar widget sets this to switch screens.
 HANDLE gFrameGenSignalEvent = NULL; // ...and this to press Lossless Scaling's shortcut.
+// Event IDs start at Off (2). The former wide-screen command is retired.
+static HANDLE AspectEvents[GAME_UNMARK - ASPECT_OFF + 1];
+static void AspectSignals(BOOL Open)
+{
+	static const wchar_t* Names[] = { L"Global\\CouchSwitchAspectOff", L"Global\\CouchSwitchAspectNative",
+		L"Global\\CouchSwitchAspectMark", L"Global\\CouchSwitchAspectUnmark" };
+	for (size_t i = 0; i < _countof(AspectEvents); ++i)
+	{
+		if (AspectEvents[i]) CloseHandle(AspectEvents[i]);
+		AspectEvents[i] = Open ? CreateWidgetSignalEvent(Names[i]) : NULL;
+	}
+}
 int gFrameGenPublished = -1;        // The frame generation state the widget was last told.
 BOOL gTvFollowsPc = FALSE;          // Decided at suspend: does this sleep/wake involve the TV?
 BOOL gTvResumeHandled = TRUE;       // Windows sends two resume messages per wake; act once.
@@ -276,6 +289,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 
 		gMainWindow = HWnd;
 		WindowLayoutInit();
+		GameFitSchedule(HWnd, 600);
 		TvPowerNoticeStart();
 		StreamWatchStart();
 
@@ -307,6 +321,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		gPauseSignalEvent = CreatePauseSignalEvent();
 		gSwitchSignalEvent = CreateWidgetSignalEvent(SWITCH_SIGNAL_EVENT_NAME);
 		gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
+		AspectSignals(TRUE);
 		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 		UpdateWidgetState();
@@ -395,6 +410,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		// sleeps without ever switching windows, gLastForegroundProcessId would stay 0
 		// and nothing would be auto-paused on sleep.
 		HWND InitialForeground = GetForegroundWindow();
+		SteamTrackForeground(InitialForeground);
 		if (InitialForeground != NULL)
 		{
 			u32 InitialProcessId = 0;
@@ -424,7 +440,8 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		DWORD SwitchIndex = MAXDWORD;
 		DWORD FrameGenIndex = MAXDWORD;
 		DWORD VolumeIndex[VOLUME_EVENT_COUNT];
-		HANDLE WaitHandles[3 + VOLUME_EVENT_COUNT];
+		HANDLE WaitHandles[3 + VOLUME_EVENT_COUNT + _countof(AspectEvents)];
+		DWORD AspectIndex[_countof(AspectEvents)];
 		if (gPauseSignalEvent != NULL)
 		{
 			PauseIndex = HandleCount;
@@ -439,6 +456,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		{
 			FrameGenIndex = HandleCount;
 			WaitHandles[HandleCount++] = gFrameGenSignalEvent;
+		}
+		for (size_t i = 0; i < _countof(AspectEvents); ++i)
+		{
+			AspectIndex[i] = AspectEvents[i] ? HandleCount : MAXDWORD;
+			if (AspectEvents[i]) WaitHandles[HandleCount++] = AspectEvents[i];
 		}
 		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
 		{
@@ -461,6 +483,9 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
 		int VolumeSignal = -1;
+		DWORD Aspect = 0;
+		for (DWORD i = 0; i < _countof(AspectEvents); ++i)
+			if (AspectIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + AspectIndex[i]) Aspect = ASPECT_OFF + i;
 		for (int i = 0; i < VOLUME_EVENT_COUNT; i++)
 		{
 			if (VolumeIndex[i] != MAXDWORD && WaitResult == WAIT_OBJECT_0 + VolumeIndex[i])
@@ -513,6 +538,11 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 			// waiting, and again (WM_APP_TV_STATE) when it has gone out.
 			DbgPrint(L"Frame generation signal received from Game Bar widget.");
 			FrameGenRequest(gMainWindow, WM_APP_TV_STATE);
+			UpdateWidgetState();
+		}
+		else if (Aspect)
+		{
+			GameFitSelect(gMainWindow, SteamStreamForeground(TRUE), Aspect);
 			UpdateWidgetState();
 		}
 		else if (VolumeSignal >= 0)
@@ -590,7 +620,9 @@ Exit:
 		CloseHandle(gFrameGenSignalEvent);
 		gFrameGenSignalEvent = NULL;
 	}
+	AspectSignals(FALSE);
 	CloseVolumeSignalEvents();
+	GameFitEnd();
 	TvPowerNoticeStop();
 	if (gMainWindow != NULL)
 	{
@@ -627,6 +659,8 @@ void CALLBACK ForegroundChangeProc(HWINEVENTHOOK Hook, DWORD Event, HWND Window,
 		ForegroundProcessId == GetCurrentProcessId()) return;
 
 	WindowLayoutForeground(gMainWindow, Window);
+	SteamTrackForeground(Window);
+	GameFitSchedule(gMainWindow, 180);
 	if (gIsPaused)
 	{
 		return;
@@ -1223,6 +1257,8 @@ static BOOL GetWidgetStateFilePath(wchar_t* PathOut, size_t PathOutCount)
 //   line 2: the paused process's executable name (empty when running)
 //   lines 3 to 6: the screen in use and the TV volume row, described below
 //   line 7: the frame generation row, described below
+//   lines 8 and 9: game PID, saved aspect mode, response sequence and result, then executable name
+//   line 10: no target, detected game, unrecognized program or manually marked game
 // The widget reads this via ApplicationData.Current.LocalFolder. Safe to call anytime;
 // silently does nothing if the widget package isn't installed.
 void UpdateWidgetState(void)
@@ -1255,13 +1291,16 @@ void UpdateWidgetState(void)
 	gFrameGenPublished = FrameGen.State;
 
 	// Starts with the UTF-16 LE byte order mark so the widget can read it as Unicode.
-	wchar_t Contents[320];
-	int Length = swprintf_s(Contents, _countof(Contents), L"\xFEFF%d\n%s\n%s\n%d\n%d\n%ld %d %d %d %d\n%d %ld %d",
+	ASPECT_REPORT Aspect;
+	GameFitReport(&Aspect);
+	wchar_t Contents[320 + MAX_PATH];
+	int Length = swprintf_s(Contents, _countof(Contents), L"\xFEFF%d\n%s\n%s\n%d\n%d\n%ld %d %d %d %d\n%d %ld %d\n%lu %lu %lu %lu\n%s\n%lu",
 		gIsPaused ? 1 : 0, gIsPaused ? gPausedProcessName : L"",
 		DisplayTvIsOnly(&gConfig.Tv) ? L"tv" : L"monitor", gSwitchBusy ? 1 : 0,
 		TvIsConfigured(&gConfig.Tv) ? 1 : 0,
 		Report.Sequence, Report.Kind, Report.Result, Report.Level, Report.Muted,
-		FrameGen.State, FrameGen.Sequence, FrameGen.Result);
+		FrameGen.State, FrameGen.Sequence, FrameGen.Result,
+		Aspect.Pid, Aspect.Mode, Aspect.Sequence, Aspect.Result, Aspect.Name, Aspect.Kind);
 	if (Length < 0)
 	{
 		return;
@@ -1326,6 +1365,7 @@ void RepublishWidgetStateIfMissing(void)
 			CloseHandle(gFrameGenSignalEvent);
 		}
 		gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
+		AspectSignals(TRUE);
 		CloseVolumeSignalEvents();
 		CreateVolumeSignalEvents();
 	}
@@ -1989,6 +2029,7 @@ BOOL SaveSettings(const CONFIG* Config)
 		{
 			gFrameGenSignalEvent = CreateWidgetSignalEvent(FRAMEGEN_SIGNAL_EVENT_NAME);
 		}
+		AspectSignals(TRUE);
 		CreateVolumeSignalEvents();
 		RegisterWidgetLaunchProtocol();
 	}
@@ -2010,6 +2051,7 @@ BOOL SaveSettings(const CONFIG* Config)
 			CloseHandle(gFrameGenSignalEvent);
 			gFrameGenSignalEvent = NULL;
 		}
+		AspectSignals(FALSE);
 		CloseVolumeSignalEvents();
 		DeleteWidgetStateFile();
 	}
@@ -2246,9 +2288,11 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 		case WM_APP_CONTROLLER:
 			TvHandleControllerAfterWake((LONG)WParam);
 			break;
-		case WM_STEAM_RESTORED:
-			SteamPictureRestored(WParam != 0);
-			Result = 1;
+		case WM_STREAM_FOREGROUND:
+			Result = (LRESULT)SteamStreamForeground(TRUE);
+			break;
+		case WM_STREAM_GUARD:
+			SteamGuardStreamApp((STREAM_APP){ (HWND)WParam, (DWORD)LParam });
 			break;
 		case WM_LAYOUT_BEFORE:
 			WaitingForDesk = FALSE;
@@ -2256,6 +2300,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			break;
 		case WM_LAYOUT_AFTER:
+			GameFitSchedule(Window, 750);
 			WaitingForDesk = WParam && MonitorReturnStart(Window, &gConfig.Tv);
 			if (!WaitingForDesk) WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			break;
@@ -2274,7 +2319,11 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			Result = DefWindowProcW(Window, Message, WParam, LParam);
 			break;
 		case WM_TIMER:
-			if (WParam == GAMEBAR_LAYOUT_TIMER || WParam == LAYOUT_WAKE_TIMER)
+			if (WParam == GAME_FIT_TIMER)
+			{
+				if (GameFitTick(Window, &gConfig.Tv, SteamStreamForeground(TRUE))) UpdateWidgetState();
+			}
+			else if (WParam == GAMEBAR_LAYOUT_TIMER || WParam == LAYOUT_WAKE_TIMER)
 				WindowLayoutMessage(Window, (UINT)WParam, &gConfig.Tv);
 			else if (Message == WM_TIMER && WParam == LAYOUT_FOCUS_TIMER)
 			{
@@ -2286,6 +2335,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			else Result = DefWindowProcW(Window, Message, WParam, LParam);
 			break;
 		case WM_DISPLAYCHANGE:
+			GameFitSchedule(Window, 750);
 			WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			// The set of screens changed, so the widget's "Switch to ..." label may be stale.
 			UpdateWidgetState();
@@ -2813,14 +2863,14 @@ void TvHandleSuspend(BOOL Direct)
 	InterlockedIncrement(&gWakeCount);   // Stops a watcher left over from the last wake.
 	gControllerWatched = FALSE;
 	// Never let stream cleanup power on the TV. A later user wake is a
-	// separate event, governed by the screen in use before streaming.
+	// separate event, governed by the current screen.
 	BOOL StreamWakeTv = FALSE;
 	BOOL StreamSleep = StreamSuspend(&Tv, &StreamWakeTv);
 	TvStreamClear();
 	gTvFollowsPc = StreamSleep ? StreamWakeTv : TvAutomationAllowed(&Tv);
 	if (StreamSleep)
 	{
-		TvLog(L"PC sleep during stream: TV left alone. Wake policy from original display: %s.",
+		TvLog(L"PC sleep during stream: TV left alone. Wake policy on current display: %s.",
 			!gTvFollowsPc || !Tv.OnOnResume ? L"leave TV off" :
 			Tv.WakeOnlyForUser ? L"wait for a user wake" : L"turn TV on at resume");
 	}
@@ -3231,14 +3281,18 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 				*ExitCode = FrameGenApplyScreenTarget(Tv);
 				break;
 			}
-			// Sets Lossless Scaling's target frame rate, by display name or explicit FPS.
-			// Restarts Lossless Scaling when that is needed for it to take the rate up.
-			u32 Rate = _wcsicmp(Argument, L"tv") == 0 ? Tv->LsTargetOnTv :
-				_wcsicmp(Argument, L"monitor") == 0 ? Tv->LsTargetOnMonitor :
-				_wcsicmp(Argument, L"virtual") == 0 ? Tv->LsTargetOnVirtual : wcstoul(Argument, NULL, 10);
+			// Named targets also apply HDR when enabled. A number only changes FPS.
+			int Screen = _wcsicmp(Argument, L"tv") == 0 ? DISPLAY_TARGET_TV :
+				_wcsicmp(Argument, L"monitor") == 0 ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_UNKNOWN;
+			if (Screen != DISPLAY_TARGET_UNKNOWN)
+			{
+				*ExitCode = FrameGenSetDisplay(Tv, Screen, TRUE);
+				break;
+			}
+			u32 Rate = wcstoul(Argument, NULL, 10);
 			if (Rate < 10 || Rate > 1000)
 			{
-				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor, virtual or a number from 10 to 1000.", Argument);
+				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor or a number from 10 to 1000.", Argument);
 				*ExitCode = FRAMEGEN_TARGET_FAILED;
 				break;
 			}
@@ -3325,9 +3379,11 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 		{ IDC_TV_OFF_SHUTDOWN, offsetof(TV_CONFIG, OffOnShutdown) },
 		{ IDC_TV_XBOX_ONLY, offsetof(TV_CONFIG, OnlyInXboxTvMode) },
 		{ IDC_TV_WAKE_USER_ONLY, offsetof(TV_CONFIG, WakeOnlyForUser) },
-		{ IDC_STREAM_VIRTUAL, offsetof(TV_CONFIG, StreamVirtual) },
-		{ IDC_STREAM_HDR, offsetof(TV_CONFIG, StreamHdr) },
+		{ IDC_STREAM_TV, offsetof(TV_CONFIG, StreamOnTv) },
 		{ IDC_LS_TARGET_FOLLOWS, offsetof(TV_CONFIG, LsTargetFollowsScreen) },
+		{ IDC_LS_HDR_FOLLOWS, offsetof(TV_CONFIG, LsHdrFollowsScreen) },
+		{ IDC_LS_HDR_TV, offsetof(TV_CONFIG, LsHdrOnTv) },
+		{ IDC_LS_HDR_MONITOR, offsetof(TV_CONFIG, LsHdrOnMonitor) },
 	};
 	wchar_t Key[128];
 	wchar_t OldHost[_countof(Tv->Host)];
@@ -3346,13 +3402,9 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 	{
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
-	if (!ReadSettingsNumber(Window, IDC_STREAM_WIDTH, 640, 8192, &Tv->StreamWidth) ||
-		!ReadSettingsNumber(Window, IDC_STREAM_HEIGHT, 480, 8192, &Tv->StreamHeight) ||
-		!ReadSettingsNumber(Window, IDC_STREAM_HZ, 24, 480, &Tv->StreamHz) ||
-		!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
+	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
 		!ReadSettingsNumber(Window, IDC_LS_TARGET_TV, 10, 1000, &Tv->LsTargetOnTv) ||
-		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor) ||
-		!ReadSettingsNumber(Window, IDC_LS_TARGET_VIRTUAL, 10, 1000, &Tv->LsTargetOnVirtual))
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor))
 	{
 		return(FALSE);
 	}
@@ -3553,18 +3605,17 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 			CheckDlgButton(Window, IDC_TV_OFF_SHUTDOWN, Tv->OffOnShutdown ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_XBOX_ONLY, Tv->OnlyInXboxTvMode ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_WAKE_USER_ONLY, Tv->WakeOnlyForUser ? BST_CHECKED : BST_UNCHECKED);
-			CheckDlgButton(Window, IDC_STREAM_VIRTUAL, Tv->StreamVirtual ? BST_CHECKED : BST_UNCHECKED);
-			CheckDlgButton(Window, IDC_STREAM_HDR, Tv->StreamHdr ? BST_CHECKED : BST_UNCHECKED);
-			SetDlgItemInt(Window, IDC_STREAM_WIDTH, Tv->StreamWidth, FALSE);
-			SetDlgItemInt(Window, IDC_STREAM_HEIGHT, Tv->StreamHeight, FALSE);
-			SetDlgItemInt(Window, IDC_STREAM_HZ, Tv->StreamHz, FALSE);
+			CheckDlgButton(Window, IDC_STREAM_TV, Tv->StreamOnTv ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_LS_TARGET_FOLLOWS, Tv->LsTargetFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_LS_HDR_FOLLOWS, Tv->LsHdrFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_LS_HDR_TV, Tv->LsHdrOnTv ? BST_CHECKED : BST_UNCHECKED);
+			EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TV), Tv->LsHdrFollowsScreen);
+			CheckDlgButton(Window, IDC_LS_HDR_MONITOR, Tv->LsHdrOnMonitor ? BST_CHECKED : BST_UNCHECKED);
+			EnableWindow(GetDlgItem(Window, IDC_LS_HDR_MONITOR), Tv->LsHdrFollowsScreen);
 			SetDlgItemInt(Window, IDC_LS_TARGET_TV, Tv->LsTargetOnTv, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_TV, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemInt(Window, IDC_LS_TARGET_MONITOR, Tv->LsTargetOnMonitor, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_MONITOR, EM_SETLIMITTEXT, 4, 0);
-			SetDlgItemInt(Window, IDC_LS_TARGET_VIRTUAL, Tv->LsTargetOnVirtual, FALSE);
-			SendDlgItemMessageW(Window, IDC_LS_TARGET_VIRTUAL, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host);
 			SendDlgItemMessageW(Window, IDC_TV_HOST, EM_SETLIMITTEXT, _countof(Tv->Host) - 1, 0);
 			SendDlgItemMessageW(Window, IDC_TV_PSK, EM_SETLIMITTEXT, 100, 0);
@@ -3583,13 +3634,13 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 		{
 			switch (LOWORD(WParam))
 			{
-				case IDC_STREAM_GEN3:
-				case IDC_STREAM_GEN5:
-					SetDlgItemInt(Window, IDC_STREAM_WIDTH, LOWORD(WParam) == IDC_STREAM_GEN3 ? 2560 : 3040, FALSE);
-					SetDlgItemInt(Window, IDC_STREAM_HEIGHT, LOWORD(WParam) == IDC_STREAM_GEN3 ? 1600 : 1904, FALSE);
-					SetDlgItemInt(Window, IDC_STREAM_HZ, 165, FALSE);
-					CheckDlgButton(Window, IDC_STREAM_HDR, BST_CHECKED);
+				case IDC_LS_HDR_FOLLOWS:
+				{
+					BOOL Match = IsDlgButtonChecked(Window, IDC_LS_HDR_FOLLOWS) == BST_CHECKED;
+					EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TV), Match);
+					EnableWindow(GetDlgItem(Window, IDC_LS_HDR_MONITOR), Match);
 					return(TRUE);
+				}
 				case IDC_TV_FIND:
 				case IDC_TV_TEST:
 				case IDOK:

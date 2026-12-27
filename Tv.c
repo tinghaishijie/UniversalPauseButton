@@ -420,15 +420,11 @@ void TvDefaults(TV_CONFIG* Tv)
 	Tv->OffOnShutdown = 0;
 	Tv->OnlyInXboxTvMode = 1;
 	Tv->WakeOnlyForUser = 1;
-	Tv->StreamVirtual = 1;
-	Tv->StreamWidth = 2560;
-	Tv->StreamHeight = 1600;
-	Tv->StreamHz = 165;
-	Tv->StreamHdr = 1;
+	Tv->StreamOnTv = 1;
 	wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	Tv->LsTargetOnTv = 60;
 	Tv->LsTargetOnMonitor = 144;
-	Tv->LsTargetOnVirtual = 165;
+	Tv->LsHdrOnTv = 1;
 }
 
 static void LoadDword(HKEY Key, const wchar_t* Name, DWORD Minimum, DWORD Maximum, DWORD* Value)
@@ -472,11 +468,7 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 	LoadDword(Key, L"TvOffOnShutdown", 0, 1, &Tv->OffOnShutdown);
 	LoadDword(Key, L"TvOnlyInXboxTvMode", 0, 1, &Tv->OnlyInXboxTvMode);
 	LoadDword(Key, L"TvWakeOnlyForUser", 0, 1, &Tv->WakeOnlyForUser);
-	LoadDword(Key, L"TvStreamOnTv", 0, 1, &Tv->StreamVirtual);
-	LoadDword(Key, L"StreamWidth", 640, 8192, &Tv->StreamWidth);
-	LoadDword(Key, L"StreamHeight", 480, 8192, &Tv->StreamHeight);
-	LoadDword(Key, L"StreamHz", 24, 480, &Tv->StreamHz);
-	LoadDword(Key, L"StreamHdr", 0, 1, &Tv->StreamHdr);
+	LoadDword(Key, L"TvStreamOnTv", 0, 1, &Tv->StreamOnTv);
 	LoadText(Key, L"TvMonitorId", Tv->MonitorId, _countof(Tv->MonitorId));
 	if (Tv->MonitorId[0] == L'\0')
 	{
@@ -485,7 +477,9 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 	LoadDword(Key, L"LsTargetFollowsScreen", 0, 1, &Tv->LsTargetFollowsScreen);
 	LoadDword(Key, L"LsTargetOnTv", 10, 1000, &Tv->LsTargetOnTv);
 	LoadDword(Key, L"LsTargetOnMonitor", 10, 1000, &Tv->LsTargetOnMonitor);
-	LoadDword(Key, L"LsTargetOnVirtual", 10, 1000, &Tv->LsTargetOnVirtual);
+	LoadDword(Key, L"LsHdrFollowsScreen", 0, 1, &Tv->LsHdrFollowsScreen);
+	LoadDword(Key, L"LsHdrOnTv", 0, 1, &Tv->LsHdrOnTv);
+	LoadDword(Key, L"LsHdrOnMonitor", 0, 1, &Tv->LsHdrOnMonitor);
 	return(ERROR_SUCCESS);
 }
 
@@ -500,15 +494,13 @@ DWORD TvSaveConfig(HKEY Key, const TV_CONFIG* Tv)
 		{ L"TvOffOnShutdown", Tv->OffOnShutdown },
 		{ L"TvOnlyInXboxTvMode", Tv->OnlyInXboxTvMode },
 		{ L"TvWakeOnlyForUser", Tv->WakeOnlyForUser },
-		{ L"TvStreamOnTv", Tv->StreamVirtual },
-		{ L"StreamWidth", Tv->StreamWidth },
-		{ L"StreamHeight", Tv->StreamHeight },
-		{ L"StreamHz", Tv->StreamHz },
-		{ L"StreamHdr", Tv->StreamHdr },
+		{ L"TvStreamOnTv", Tv->StreamOnTv },
 		{ L"LsTargetFollowsScreen", Tv->LsTargetFollowsScreen },
 		{ L"LsTargetOnTv", Tv->LsTargetOnTv },
 		{ L"LsTargetOnMonitor", Tv->LsTargetOnMonitor },
-		{ L"LsTargetOnVirtual", Tv->LsTargetOnVirtual },
+		{ L"LsHdrFollowsScreen", Tv->LsHdrFollowsScreen },
+		{ L"LsHdrOnTv", Tv->LsHdrOnTv },
+		{ L"LsHdrOnMonitor", Tv->LsHdrOnMonitor },
 	};
 	struct { const wchar_t* Name; const wchar_t* Value; } Texts[] = {
 		{ L"TvHost", Tv->Host },

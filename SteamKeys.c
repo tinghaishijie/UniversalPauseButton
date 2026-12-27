@@ -1052,36 +1052,149 @@ BOOL SteamFitBigPicture(HWND Window)
 	return(Ok);
 }
 
-// Use the existing worker for shell transitions and for a completed
-// stream restore. The initial desktop is not an exit. In particular,
-// never police a Big Picture window the user opens on the desktop.
-enum { PICTURE_NONE, PICTURE_DESK, PICTURE_XBOX, PICTURE_PAUSE };
+// Only follow Xbox Mode transitions. Leave manually opened Steam windows alone.
+enum { PICTURE_NONE, PICTURE_PAUSE };
 static volatile LONG PictureSignal, AwaitingResume;
 
-void SteamPictureRestored(BOOL Xbox)
+// Preserve ordinary apps, including windowed games. A temporary overlay
+// does not replace the last app, but going to the desktop or Steam does.
+typedef enum { FRONT_TRANSIENT, FRONT_DESKTOP, FRONT_STEAM, FRONT_APP } STREAM_FRONT;
+static STREAM_FRONT StreamFront(HWND Window, DWORD* Pid)
 {
-	InterlockedExchange(&PictureSignal, Xbox ? PICTURE_XBOX : PICTURE_DESK);
+	wchar_t Class[80] = L"", Name[MAX_PATH];
+	*Pid = 0;
+	if (!Window || !GetWindowThreadProcessId(Window, Pid)) return FRONT_TRANSIENT;
+	GetClassNameW(Window, Class, _countof(Class));
+	if (Window == GetShellWindow() || !wcscmp(Class, L"Progman") || !wcscmp(Class, L"WorkerW"))
+		return FRONT_DESKTOP;
+	if (*Pid == GetCurrentProcessId() || !wcscmp(Class, L"Shell_TrayWnd") ||
+		!wcscmp(Class, L"Shell_SecondaryTrayWnd")) return FRONT_TRANSIENT;
+	if (ProcessBaseName(*Pid, Name, _countof(Name)))
+	{
+		if (!_wcsicmp(Name, L"steamwebhelper.exe") || !_wcsicmp(Name, L"steam.exe")) return FRONT_STEAM;
+		if (IsGameBarName(Name) || !_wcsicmp(Name, L"CouchSwitch.exe") ||
+			!_wcsicmp(Name, L"GameOverlayUI.exe") || !_wcsicmp(Name, L"LosslessScaling.exe") ||
+			!_wcsicmp(Name, L"sunshine.exe") || !_wcsicmp(Name, L"LockApp.exe") ||
+			!_wcsicmp(Name, L"LogonUI.exe") || !_wcsicmp(Name, L"StartMenuExperienceHost.exe") ||
+			!_wcsicmp(Name, L"ShellExperienceHost.exe") || !_wcsicmp(Name, L"ShellHost.exe"))
+			return FRONT_TRANSIENT;
+	}
+	return FRONT_APP;
+}
+
+static BOOL SameApp(STREAM_APP App)
+{
+	DWORD Pid;
+	return App.Window && IsWindowVisible(App.Window) &&
+		GetWindowThreadProcessId(App.Window, &Pid) && Pid == App.Pid;
+}
+
+// The direct suspend notice can arrive on the power manager's thread.
+static SRWLOCK FrontLock = SRWLOCK_INIT;
+static STREAM_APP LastApp, SleepApp;
+static ULONGLONG WakeUntil;
+static DWORD WakeInput;
+
+HWND SteamStreamForeground(BOOL Resident)
+{
+	HWND Window = GetForegroundWindow();
+	DWORD Pid;
+	STREAM_FRONT Front = StreamFront(Window, &Pid);
+	if (Front == FRONT_APP) return Window;
+	if (!Resident) return NULL;
+	AcquireSRWLockShared(&FrontLock);
+	STREAM_APP Prior = LastApp;
+	STREAM_APP BeforeSleep = SleepApp;
+	DWORD AtWake = WakeInput;
+	BOOL Sleeping = PictureSleeping, Waking = GetTickCount64() < WakeUntil;
+	ReleaseSRWLockShared(&FrontLock);
+	LASTINPUTINFO Input = { sizeof(Input) };
+	if ((Sleeping || (Waking && GetLastInputInfo(&Input) && Input.dwTime == AtWake)) &&
+		SameApp(BeforeSleep)) return BeforeSleep.Window;
+	return Front == FRONT_TRANSIENT && SameApp(Prior) && !IsIconic(Prior.Window) ? Prior.Window : NULL;
+}
+
+// Only undo a handoff to Steam or the Windows desktop. A different app,
+// Game Bar or the lock screen gets to keep focus.
+BOOL SteamReturnToApp(STREAM_APP App)
+{
+	HWND Window = GetForegroundWindow();
+	DWORD Pid;
+	if (!SameApp(App) || Window == App.Window) return FALSE;
+	STREAM_FRONT Front = StreamFront(Window, &Pid);
+	if (Front != FRONT_STEAM && Front != FRONT_DESKTOP) return FALSE;
+	if (Window != GetForegroundWindow()) return FALSE;
+	if (IsIconic(App.Window)) ShowWindowAsync(App.Window, SW_SHOWNOACTIVATE);
+	BOOL Ok = SetForegroundWindow(App.Window);
+	TvLog(L"Stream: %s foreground app (PID %lu).", Ok ? L"restored" : L"could not restore", App.Pid);
+	return Ok;
+}
+
+// Steam can finish starting after the preparation command exits. Watch
+// just that short interval on the existing tray event hook, without polling.
+static STREAM_APP Guard;
+static DWORD GuardInput;
+static ULONGLONG GuardUntil;
+
+void SteamGuardStreamApp(STREAM_APP App)
+{
+	LASTINPUTINFO Input = { sizeof(Input) };
+	Guard = App;
+	GuardUntil = GetLastInputInfo(&Input) ? GetTickCount64() + 5000 : 0;
+	GuardInput = Input.dwTime;
+}
+
+void SteamTrackForeground(HWND Window)
+{
+	DWORD Pid;
+	STREAM_FRONT Front = StreamFront(Window, &Pid);
+	if (Front == FRONT_TRANSIENT) return;
+	AcquireSRWLockExclusive(&FrontLock);
+	if (!PictureSleeping)
+	{
+		LastApp = Front == FRONT_APP ? (STREAM_APP){ Window, Pid } : (STREAM_APP){ 0 };
+		if (Front == FRONT_APP) WakeUntil = 0;
+	}
+	ReleaseSRWLockExclusive(&FrontLock);
+	if (!Guard.Window) return;
+	LASTINPUTINFO Input = { sizeof(Input) };
+	if (PictureSleeping || GetTickCount64() >= GuardUntil ||
+		!GetLastInputInfo(&Input) || Input.dwTime != GuardInput ||
+		(Front == FRONT_APP && Window != Guard.Window))
+		Guard.Window = NULL;
+	else if (Front == FRONT_STEAM && Window == GetForegroundWindow() && TvStreamHookIsSet())
+	{
+		STREAM_APP App = Guard;
+		Guard.Window = NULL;
+		SteamReturnToApp(App);
+	}
 }
 
 void SteamPictureSuspend(BOOL Sleeping)
 {
+	AcquireSRWLockExclusive(&FrontLock);
 	if (Sleeping)
 	{
+		SleepApp = LastApp;
 		InterlockedExchange(&PictureSleeping, TRUE);
 		SteamKeysForegroundChanged();
 		InterlockedExchange(&PictureSignal, PICTURE_PAUSE);
 	}
 	else
 	{
+		LASTINPUTINFO Input = { sizeof(Input) };
+		WakeUntil = GetLastInputInfo(&Input) ? GetTickCount64() + 20000 : 0;
+		WakeInput = Input.dwTime;
 		InterlockedExchange(&AwaitingResume, TRUE);
 		InterlockedExchange(&PictureSleeping, FALSE);
 		SteamKeysForegroundChanged();
 	}
+	ReleaseSRWLockExclusive(&FrontLock);
 }
 
 typedef struct
 {
-	BOOL Xbox, Pending, Restored;
+	BOOL Xbox, Pending;
 	unsigned Attempts;
 	ULONGLONG Due, Deadline;
 } PICTURE_SYNC;
@@ -1093,11 +1206,9 @@ static void PictureTransition(PICTURE_SYNC* Sync, BOOL Xbox, LONG Signal, ULONGL
 		Sync->Pending = FALSE;
 		return;
 	}
-	BOOL Restored = Signal == PICTURE_DESK || Signal == PICTURE_XBOX;
-	if (Xbox == Sync->Xbox && !Restored) return;
+	if (Xbox == Sync->Xbox) return;
 	Sync->Xbox = Xbox;
-	Sync->Pending = !Restored || Xbox == (Signal == PICTURE_XBOX);
-	Sync->Restored = Restored;
+	Sync->Pending = TRUE;
 	Sync->Attempts = 0;
 	// Give the configured Xbox home app first chance to launch Steam.
 	// On exit let transient shell changes and immediate reconnects settle.
@@ -1118,7 +1229,7 @@ static void PictureRequest(BOOL Open)
 static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
 {
 	if (!Sync->Pending || Now < Sync->Due) return;
-	if (Now > Sync->Deadline || (Sync->Restored && (StreamPending() || TvStreamHookIsSet())))
+	if (Now > Sync->Deadline)
 	{
 		Sync->Pending = FALSE;
 		return;
@@ -1137,14 +1248,10 @@ static void SyncPicture(PICTURE_SYNC* Sync, ULONGLONG Now)
 			SteamFitBigPicture(Window);
 		}
 	}
-	if (PictureSleeping || AwaitingResume || XboxModeQuery() != Sync->Xbox ||
-		(Sync->Restored && (StreamPending() || TvStreamHookIsSet()))) return;
+	if (PictureSleeping || AwaitingResume || XboxModeQuery() != Sync->Xbox) return;
 	if ((Sync->Xbox && Window && !IsIconic(Window)) || (!Sync->Xbox && !Window))
 	{
-		// A cloaked Steam window can become visible late after resume.
-		if (!Sync->Xbox && !Sync->Attempts && Sync->Restored && Now < Sync->Due + 2500) return;
-		TvLog(L"Steam Big Picture: %s verified after %s.", Sync->Xbox ? L"open" : L"closed",
-			Sync->Restored ? L"stream restore" : L"Xbox Mode change");
+		TvLog(L"Steam Big Picture: %s verified after Xbox Mode change.", Sync->Xbox ? L"open" : L"closed");
 		Sync->Pending = FALSE;
 		return;
 	}
@@ -1182,8 +1289,7 @@ static DWORD WINAPI BigPictureFillThread(LPVOID Parameter)
 	{
 		Sleep(FILL_CHECK_MS);
 		if (PictureSleeping) { Sync.Pending = FALSE; continue; }
-		// The shell may transiently report desktop while the stream watcher
-		// decides between reclaiming Zako and restoring a physical output.
+		// Let the stream guard settle before following the shell on wake.
 		if (AwaitingResume)
 		{
 			if (StreamPending() && !TvStreamHookIsSet()) continue;

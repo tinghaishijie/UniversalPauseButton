@@ -224,12 +224,14 @@ int main(void)
 	WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
 	assert(From == 1 && Preparing && Passes == 1 && !Wake.Armed);
 	Screen = DISPLAY_TARGET_VIRTUAL;
+	assert(ScreenSlot(&Config) == -1);
+	Screen = DISPLAY_TARGET_MONITOR;
 	WindowLayoutMessage(W, WM_DISPLAYCHANGE, &Config);
 	WindowLayoutMessage(W, WM_LAYOUT_AFTER, &Config);
 	WindowLayoutMessage(W, WM_TIMER, &Config);
 	assert(!Preparing && !Round && Passes == 1);
 	WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
-	assert(From == 2 && Passes == 2);
+	assert(From == 0 && Passes == 2);
 	Screen = DISPLAY_TARGET_TV;
 	WindowLayoutMessage(W, WM_LAYOUT_AFTER, &Config);
 	for (int i=0; i<4; i++)

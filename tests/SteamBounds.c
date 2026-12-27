@@ -34,17 +34,11 @@ int main(void){
     assert(!sync.Pending);
     PictureTransition(&sync,TRUE,PICTURE_NONE,1000);
     assert(!sync.Pending); // instant reconnect keeps the same mode
-    PictureTransition(&sync,FALSE,PICTURE_DESK,4000);
-    assert(sync.Pending && !sync.Xbox && sync.Restored);
+    PictureTransition(&sync,FALSE,PICTURE_NONE,4000);
+    assert(sync.Pending && !sync.Xbox && sync.Due == 5000);
     PictureTransition(&sync,TRUE,PICTURE_NONE,4500);
-    assert(sync.Pending && sync.Xbox && !sync.Restored); // cancel late close
-    PictureTransition(&sync,TRUE,PICTURE_DESK,5000);
-    assert(!sync.Pending); // stale desk event while Xbox is active
-    PictureTransition(&sync,TRUE,PICTURE_XBOX,5010);
-    assert(sync.Pending && sync.Xbox && sync.Restored);
-    PictureTransition(&sync,FALSE,PICTURE_NONE,6000);
-    assert(sync.Pending && !sync.Xbox && !sync.Restored);
-    puts("PASS: desktop, entry, suspend, reconnect, restore, stale signal and manual exit");
-    puts("PASS: cropped 4K window, TV, Y700 Gen 3 and Gen 5, offset, DPI rounding, guard");
+    assert(sync.Pending && sync.Xbox && sync.Due == 7000);
+    puts("PASS: desktop, entry, suspend, reconnect, manual exit and rapid re-entry");
+    puts("PASS: cropped 4K window, TV, alternate sizes, offset, DPI rounding, guard");
     return 0;
 }

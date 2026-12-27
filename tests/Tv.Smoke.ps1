@@ -4,7 +4,7 @@
 #
 # Exit CouchSwitch first. The test processes use a private registry tree.
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\x64\Release\CouchSwitch.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '..\build\x64\Release\CouchSwitch.exe')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -183,17 +183,12 @@ try {
     Check 'a late reply does not update a reopened dialog' ([TvTestWindow]::Status($dialog) -like 'Now:*')
     Command $dialog 246
     Check 'a new test reports the model' (WaitUntil { [TvTestWindow]::Status($dialog) -like 'Connected*MOCK-TV*' } 5)
-    Command $dialog 264
     Command $dialog 1
     Check 'save closes after the MAC lookup' (WaitUntil { (Dialog 'CouchSwitch TV and display') -eq [IntPtr]::Zero } 5)
     Check 'the MAC was saved' ((Get-ItemProperty $Key).TvMac -eq 'AA:BB:CC:DD:EE:FF')
     $profile = Get-ItemProperty $Key
-    Check 'Y700 Gen 5 preset' ($profile.StreamWidth -eq 3040 -and $profile.StreamHeight -eq 1904 -and $profile.StreamHz -eq 165 -and $profile.StreamHdr -eq 1)
-    Check 'separate TV, monitor and virtual defaults' ($profile.LsTargetOnTv -eq 60 -and $profile.LsTargetOnMonitor -eq 144 -and $profile.LsTargetOnVirtual -eq 165)
-    $dialog = OpenTvDialog
-    Command $dialog 263
-    Command $dialog 1
-    Check 'Y700 Gen 3 preset' (WaitUntil { (Get-ItemProperty $Key).StreamWidth -eq 2560 -and (Get-ItemProperty $Key).StreamHeight -eq 1600 } 5)
+    Check 'Use TV output is the default' ($profile.TvStreamOnTv -eq 1)
+    Check 'separate TV and monitor defaults' ($profile.LsTargetOnTv -eq 60 -and $profile.LsTargetOnMonitor -eq 144)
     Command $settings 2
     StopApp
     SetValue TvMac ''   # Keep subsequent wake tests from sending a magic packet.
@@ -222,7 +217,7 @@ try {
     Check '--tv-off turns the TV off' ((Run '--tv-off') -eq 0 -and -not (State).power)
 
     ''
-    'TV power with the virtual display switched off:'
+    'TV power with TV routing disabled:'
     SetValue TvOnlyInXboxTvMode 1
     SetValue TvStreamOnTv 0
     Control 'power=1&hdmi=3'
@@ -238,18 +233,16 @@ try {
     StartApp '1'
     Run '--stream-start' | Out-Null
     Power $Suspend
-    Check 'Undo before resume leaves the TV off without virtual streaming' ((Run '--stream-end') -eq 0 -and -not (State).power)
+    Check 'Undo before resume leaves the TV off without TV routing' ((Run '--stream-end') -eq 0 -and -not (State).power)
     Power $ResumeAutomatic
     Check 'automatic resume leaves TV off after a power-only stream' (-not (State).power)
     Power $ResumeUser
     Check 'user wake restores the TV even after early Undo' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 6)
     StopApp
 
-    'Stream on the virtual display, starting from the monitor (screens are only simulated):'
+    'Stream on the TV output, starting from the monitor (screens are only simulated):'
     SetValue LsTargetFollowsScreen 1
-    SetValue LsTargetOnVirtual 157
     Set-Content -LiteralPath "$Dir\Settings.xml" -Encoding ASCII -Value '<Settings><LSFG3Target>144</LSFG3Target></Settings>'
-    Check 'virtual target can be set independently' ((Run '--framegen-target virtual') -eq 0 -and (TargetIs 157))
     Check 'TV target remains 60' ((Run '--framegen-target tv') -eq 0 -and (TargetIs 60))
     Check 'monitor target remains 144' ((Run '--framegen-target monitor') -eq 0 -and (TargetIs 144))
     SetValue TvStreamOnTv 1
@@ -258,20 +251,18 @@ try {
     $beforeStart = (Get-Content $Log -Raw).Length
     Check '--stream-start succeeds' ((Run '--stream-start') -eq 0)
     $text = (Get-Content $Log -Raw).Substring($beforeStart)
-    Check 'enters Xbox Mode after virtual setup and before Steam' ($text -match '(?s)virtual only, .*would enter Xbox Mode.*would open Steam Big Picture')
-    Check 'switches to the virtual screen and opens Steam Big Picture' ($text -match 'virtual only, 2560x1600 at 165 Hz, HDR on' -and $text -notmatch 'would show Windows on the TV only' -and $text -match 'would open Steam Big Picture')
-    Check 'virtual uses its custom 157 FPS target even at 165 Hz' (TargetIs 157)
+    Check 'switches to TV before Xbox and Steam' ($text -match '(?s)would show Windows on the TV only.*would enter Xbox Mode.*would open Steam Big Picture')
+    Check 'TV profile applies after the switch' (TargetIs 60)
     Check 'does not turn the TV on' (-not (State).power)
     $changes = @(Select-String -Path $Log -SimpleMatch 'target frame rate set to').Count
     Run '--stream-end' | Out-Null
     Run '--stream-start' | Out-Null
     Start-Sleep -Milliseconds 1400
-    Check 'immediate reconnect skips intermediate frame-rate restarts' ((TargetIs 157) -and @(Select-String -Path $Log -SimpleMatch 'target frame rate set to').Count -eq $changes)
+    Check 'immediate reconnect skips intermediate frame-rate restarts' ((TargetIs 60) -and @(Select-String -Path $Log -SimpleMatch 'target frame rate set to').Count -eq $changes)
     Check '--stream-end succeeds and clears the guard' ((Run '--stream-end') -eq 0 -and -not (Test-Path "$Dir\stream.active"))
     $text = Get-Content $Log -Raw
-    Check 'restores the original desktop' ($text -match 'restore original monitor, Xbox Mode off' -and -not (Test-Path "$Dir\stream.display"))
-    Check 'restoring the monitor restores 144 FPS' (TargetIs 144)
-    SetValue LsTargetOnVirtual 165
+    Check 'end only clears the guard' ($text -match 'session ended. Keeping the current Windows output' -and -not (Test-Path "$Dir\stream.display"))
+    Check 'disconnect keeps TV rate' (TargetIs 60)
     Check 'the TV is still off afterwards' (-not (State).power)
     Control 'power=1&hdmi=2'
     Run '--stream-start' | Out-Null
@@ -283,27 +274,26 @@ try {
     Run '--stream-end' | Out-Null
 
     ''
-    'Virtual stream from the TV, disconnect, resume, sleep and late Undo:'
+    'Stream from the TV, disconnect, resume, sleep and late Undo:'
     Control 'power=1&hdmi=3'
     StartApp '1'
     Set-Content -Path $streamClient -Value 'connected'
     $beforeStart = (Get-Content $Log -Raw).Length
     Check 'stream start from TV leaves the panel off' ((Run '--stream-start') -eq 0 -and -not (State).power)
     Check 'does not toggle an active Xbox Mode' ((Get-Content $Log -Raw).Substring($beforeStart) -notmatch 'would (enter|leave) Xbox Mode')
-    Check 'virtual display from TV uses 165 FPS' (TargetIs 165)
-    $env:COUCHSWITCH_FAKE_TV_MODE = '0'
-    Check 'duplicate start does not replace the snapshot' ((Run '--stream-start') -eq 0)
+    Check 'active TV skips display changes' ((Get-Content $Log -Raw).Substring($beforeStart) -notmatch 'would show Windows|virtual only')
+    Check 'duplicate start keeps the current session' ((Run '--stream-start') -eq 0)
     Start-Sleep -Milliseconds 1300
     Remove-Item $streamClient
-    Check 'disconnect without Undo restores TV and HDMI' (WaitUntil { (State).power -and (State).hdmi -eq 3 -and -not (Test-Path "$Dir\stream.display") } 8)
-    Check 'TV restored without Undo uses 60 FPS' (TargetIs 60)
+    Start-Sleep -Milliseconds 3400
+    Check 'pause keeps the TV off and the session alive' (-not (State).power -and (Test-Path "$Dir\stream.display") -and (Test-Path "$Dir\stream.active"))
     Set-Content -Path $streamClient -Value 'connected'
-    Check 'resume without Do returns to virtual and TV off' (WaitUntil { (Test-Path "$Dir\stream.display") -and -not (State).power } 6)
-    Check 'reconnection uses 165 FPS' (TargetIs 165)
+    Check 'resume without Do keeps the same session' (WaitUntil { (Get-Content $Log -Raw) -match 'client resumed; keeping the existing session' -and -not (State).power } 6)
+    Check 'reconnection retains TV rate' (TargetIs 60)
     Power $Suspend
     Power $ResumeAutomatic
-    Check 'sleep restores output without a TV wake' (WaitUntil { -not (Test-Path "$Dir\stream.display") -and (Get-Content $Log -Raw) -match 'restored original TV output after sleep, no TV wake' } 5)
-    Check 'sleep restores 60 FPS without powering on the TV' ((TargetIs 60) -and -not (State).power)
+    Check 'sleep clears the guard without a TV wake' (WaitUntil { -not (Test-Path "$Dir\stream.display") -and (Get-Content $Log -Raw) -match 'guard cleared. Keeping the current Windows output' } 5)
+    Check 'sleep retains 60 FPS without powering on the TV' ((TargetIs 60) -and -not (State).power)
     Remove-Item $streamClient
     Check 'late Undo cannot wake the TV' ((Run '--stream-end') -eq 0 -and -not (State).power)
     Control 'hdmi=2'
@@ -313,19 +303,14 @@ try {
     Run '--stream-start' | Out-Null
     Check 'normal Undo turns on the original TV' ((Run '--stream-end') -eq 0 -and (State).power)
 
-    # Desktop has a real per-connection process. It never needs idle polling
-    # after the old snapshot has been restored, even if Undo is very late.
+    # Native Desktop pauses without a helper. Undo ends the session.
     Set-Content -Path $streamClient -Value 'connected'
     Run '--stream-start' | Out-Null
-    $desktop = Start-Process -FilePath $Executable -ArgumentList '--stream-desktop' -PassThru -WindowStyle Hidden
     Start-Sleep -Milliseconds 1250
     Remove-Item -LiteralPath $streamClient
-    Check 'Desktop lifetime ends on disconnect' ($desktop.WaitForExit(3000) -and $desktop.ExitCode -eq 0)
-    Check 'Desktop restores TV and retires the idle watcher without Undo' (WaitUntil {
-        (State).power -and (State).hdmi -eq 3 -and -not (Test-Path "$Dir\stream.watch") -and -not (Test-Path "$Dir\stream.display")
-    } 7)
-    Check 'Desktop cleanup leaves the original rate' (TargetIs 60)
-    Check 'later Undo leaves TV alone' ((Run '--stream-end') -eq 0 -and (State).power)
+    Start-Sleep -Milliseconds 3400
+    Check 'pause keeps the TV dark and retains both markers' ((Test-Path "$Dir\stream.watch") -and (Test-Path "$Dir\stream.display") -and -not (State).power)
+    Check 'explicit Undo after pause wakes the TV and retires the watcher' ((Run '--stream-end') -eq 0 -and (State).power -and (State).hdmi -eq 3 -and -not (Test-Path "$Dir\stream.watch"))
 
     # An Undo may arrive just before Windows tells the resident process about sleep.
     Run '--stream-start' | Out-Null
@@ -352,10 +337,10 @@ try {
 
     SetValue LsTargetFollowsScreen 0
 
-    'PC power button after sleeping in a virtual stream:'
-    # Invert the resident display to ensure the saved screen decides wake policy.
+    'PC power button after sleeping during streaming:'
+    # Windows stays on the TV after a successful stream switch.
     Control 'power=1&hdmi=3'
-    StartApp '0'
+    StartApp '1'
     $env:COUCHSWITCH_FAKE_TV_MODE = '1'
     Run '--stream-start' | Out-Null
     Power $Suspend
@@ -367,7 +352,7 @@ try {
     Check 'network wake does not turn on the original TV' (-not (State).power)
     Check 'resident finishes deferred Windows cleanup after resume' (WaitUntil { -not (Test-Path "$Dir\stream.display") -and -not (State).power } 5)
     Power $ResumeUser
-    Check 'power button uses saved TV despite virtual display at suspend' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 6)
+    Check 'power button follows the TV output' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 6)
     Run '--stream-start' | Out-Null
     Power $Suspend
     Run '--stream-end' | Out-Null
@@ -375,7 +360,7 @@ try {
     Run '--stream-start' | Out-Null
     Power $ResumeUser
     Start-Sleep -Seconds 1
-    Check 'new stream can retain its virtual screen after waking' ((Get-Content $Log -Raw) -match 'reusing active virtual display after wake')
+    Check 'new stream can retain the TV after waking' ((Get-Content $Log -Raw) -match 'keeping the active TV output')
     Check 'new stream after network wake still prevents turning on the TV' (-not (State).power)
     Run '--stream-end' | Out-Null
 
@@ -410,9 +395,9 @@ try {
     Run '--stream-end' | Out-Null
     Power $ResumeAutomatic
     Power $ResumeUser
-    Check 'monitor cleanup finishes before leaving its session' (WaitUntil { -not (Test-Path "$Dir\stream.display") } 5)
+    Check 'stream cleanup completes after a switch to TV' (WaitUntil { -not (Test-Path "$Dir\stream.display") } 5)
     Start-Sleep -Milliseconds 1300
-    Check 'monitor before streaming prevents TV wake despite TV at resume' (-not (State).power)
+    Check 'local wake follows the selected TV' (WaitUntil { (State).power } 7)
     StopApp
 
     'Stream recovery with a slow TV or a host that stops unexpectedly:'
@@ -423,8 +408,8 @@ try {
     Check 'retries accepted but unapplied power and input changes' ((Run '--stream-end') -eq 0 -and (State).power -and (State).hdmi -eq 3)
     Run '--stream-start' | Out-Null
     Control 'hdmi=2&ignoreInput=20'
-    Check 'unconfirmed HDMI fails even with successful HTTP responses' ((Run '--stream-end') -eq 1 -and (State).hdmi -eq 2 -and (Get-Content $Log -Raw) -match 'TV power or HDMI 3 could not be confirmed')
-    Check 'partial TV failure does not strand Windows on the virtual display' (-not (Test-Path "$Dir\stream.active") -and -not (Test-Path "$Dir\stream.display"))
+    Check 'unconfirmed HDMI fails even with successful HTTP responses' ((Run '--stream-end') -eq 1 -and (State).hdmi -eq 2)
+    Check 'partial TV failure clears session markers' (-not (Test-Path "$Dir\stream.active") -and -not (Test-Path "$Dir\stream.display"))
     Control 'hdmi=3&ignoreInput=0'
     Run '--stream-start' | Out-Null
     Control 'psk=wrong'
@@ -433,9 +418,9 @@ try {
     StartApp '1'
     Run '--stream-start' | Out-Null
     Set-Content -Path "$streamClient.stopped" -Value 'stopped'
-    Check 'host exit during handshake restores the TV promptly' (WaitUntil { (State).power -and (State).hdmi -eq 3 -and -not (Test-Path "$Dir\stream.display") -and -not (Test-Path "$Dir\stream.watch") } 8)
+    Check 'host exit during handshake clears the guard silently' (WaitUntil { -not (State).power -and -not (Test-Path "$Dir\stream.display") -and -not (Test-Path "$Dir\stream.watch") } 8)
     Remove-Item -LiteralPath "$streamClient.stopped"
-    Check 'late Undo after a host exit is harmless' ((Run '--stream-end') -eq 0 -and (State).power)
+    Check 'late Undo after a host exit is harmless' ((Run '--stream-end') -eq 0 -and -not (State).power)
     StopApp
 
     $env:SUNSHINE_CLIENT_WIDTH = '2560'
@@ -450,7 +435,7 @@ try {
     Check 'Steam app entry also enters Xbox Mode' ((Get-Content $Log -Raw).Substring($beforeStart) -match 'would enter Xbox Mode')
     Check 'Steam app entry delegates launch to Sunshine' ((Get-Content $Log -Raw) -match 'Sunshine will launch Steam Big Picture' -and @(Select-String -Path $Log -Pattern 'would open Steam Big Picture').Count -eq $opens)
     Run '--stream-end' | Out-Null
-    Check 'logs client FPS and HDR mismatches' ((Get-Content $Log -Raw) -match 'client requested 2560x1600 at 60 FPS, HDR off .*differs from virtual display settings')
+    Check 'logs client settings without applying them' ((Get-Content $Log -Raw) -match 'client requested 2560x1600 at 60 FPS, HDR off .*Keeping TV display settings')
     $env:SUNSHINE_APP_NAME = $null
     $env:SUNSHINE_CLIENT_WIDTH = $env:SUNSHINE_CLIENT_HEIGHT = $env:SUNSHINE_CLIENT_FPS = $env:SUNSHINE_CLIENT_HDR = $null
 

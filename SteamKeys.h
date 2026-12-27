@@ -15,11 +15,16 @@ void SteamKeysEnable(BOOL Enabled);
 // Select-button feature is on.
 DWORD SteamKeysConnectedPads(void);
 
-// The stream hook can finish in a separate process. Let the resident
-// worker recheck Steam after the physical display and shell settle.
-#define WM_STEAM_RESTORED (WM_APP + 24)
-void SteamPictureRestored(BOOL Xbox);
 void SteamPictureSuspend(BOOL Sleeping);
+
+// The Sunshine hook and the foreground event hook run in different processes.
+#define WM_STREAM_FOREGROUND (WM_APP + 25)
+#define WM_STREAM_GUARD (WM_APP + 26)
+typedef struct { HWND Window; DWORD Pid; } STREAM_APP;
+void SteamTrackForeground(HWND Window);
+HWND SteamStreamForeground(BOOL Resident);
+void SteamGuardStreamApp(STREAM_APP App);
+BOOL SteamReturnToApp(STREAM_APP App);
 
 // Keep the foreground Big Picture window at the screen's physical bounds
 // in Xbox Mode. Safe to call once. Inactive under the test hooks.

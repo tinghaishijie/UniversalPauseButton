@@ -1,6 +1,6 @@
 // FrameGen.c
-// CouchSwitch - Lossless Scaling's shortcut from the Game Bar widget, and its target frame
-// rate following the screen (second half of this file). See FrameGen.h.
+// CouchSwitch - Lossless Scaling's shortcut from the Game Bar widget, and per-display
+// FPS and HDR settings (second half of this file). See FrameGen.h.
 //
 // Lossless Scaling scales the window in front, and adds generated frames, when its
 // keyboard shortcut is pressed, and stops when it is pressed again. It has no command
@@ -57,6 +57,7 @@
 #define WAIT_FOR_SCALING_MS    3000   // After a press: how long to wait for scaling to start or stop.
 
 #define LS_TARGET_TAG        "LSFG3Target"
+#define LS_HDR_KEEP          (-1)   // 0 and 1 force HDR off and on respectively.
 #define LS_WINDOW_CLASS      L"HwndWrapper[LosslessScaling"   // How the class of its main window starts...
 #define LS_WINDOW_TITLE      L"Lossless Scaling"              // ...and its title.
 #define LS_EXIT_WAIT_MS        5000   // How long an ended Lossless Scaling may take to be gone.
@@ -640,6 +641,7 @@ void FrameGenDescribe(wchar_t* Text, size_t TextCount)
 	}
 	// The target frame rate of its profiles: the first one, and whether the rest agree.
 	wchar_t Target[64] = L"not found";
+	const wchar_t* Hdr = L"not found";
 	wchar_t Path[MAX_PATH];
 	DWORD Size = 0;
 	char* Xml = SettingsPath(Path, _countof(Path)) ? ReadSettings(Path, &Size) : NULL;
@@ -654,11 +656,14 @@ void FrameGenDescribe(wchar_t* Text, size_t TextCount)
 			swprintf_s(Target, _countof(Target), L"%.0f in %d profile%s%s", First, Profiles, Profiles == 1 ? L"" : L"s",
 				Differing > 0 ? L", not the same in all" : L"");
 		}
+		BOOL On = strstr(Xml, "<HdrSupport>true</HdrSupport>") != NULL;
+		BOOL Off = strstr(Xml, "<HdrSupport>false</HdrSupport>") != NULL;
+		if (On || Off) Hdr = On && Off ? L"mixed" : On ? L"on" : L"off";
 		free(Xml);
 	}
-	swprintf_s(Text, TextCount, L"%s; its shortcut: %s%s; target frame rate: %s; in front: %s%s",
+	swprintf_s(Text, TextCount, L"%s; its shortcut: %s%s; target frame rate: %s; HDR: %s; in front: %s%s",
 		States[State], Hotkey.Name[0] ? Hotkey.Name : L"not found",
-		Known ? L"" : L" (a key this app cannot send)", Target,
+		Known ? L"" : L" (a key this app cannot send)", Target, Hdr,
 		Front, GameBarInFront() ? L" (Game Bar or no window: a press would wait)" : L"");
 	wchar_t Test[MAX_PATH];
 	if (!TestFolder(Test, _countof(Test)) && State != FRAMEGEN_STOPPED)
@@ -748,6 +753,48 @@ static void RetargetText(const char* Xml, DWORD Target, char* Out, int* Profiles
 	{
 		strcpy_s(Out, strlen(From) + 1, From);
 	}
+}
+
+// Edit only profile values in the UTF-8 file written by LS. Keep the surrounding
+// bytes (including other HDR settings) intact. A profile can omit the default.
+// First pass counts changes, second pass writes at most one extra tag per change.
+static int UpdateHdr(const char* Xml, int Hdr, char* Out)
+{
+	const char* Tag = Hdr ? "<HdrSupport>true</HdrSupport>" : "<HdrSupport>false</HdrSupport>";
+	const char* From = Xml;
+	const char* Profile = Xml;
+	int Changes = 0;
+	while ((Profile = strstr(Profile, "<Profile>")) != NULL)
+	{
+		Profile += strlen("<Profile>");
+		const char* End = strstr(Profile, "</Profile>");
+		if (!End) return(-1);
+		const char* Start = strstr(Profile, "<HdrSupport>");
+		const char* Next = End;
+		Profile = End + strlen("</Profile>");
+		if (!Start || Start >= End)
+		{
+			Start = End;
+		}
+		else
+		{
+			Next = strchr(Start + strlen("<HdrSupport>"), '<');
+			if (!Next || Next >= End || strncmp(Next, "</HdrSupport>", strlen("</HdrSupport>"))) return(-1);
+			Next += strlen("</HdrSupport>");
+			if (strncmp(Start, Tag, strlen(Tag)) == 0) continue;
+		}
+		Changes++;
+		if (Out)
+		{
+			memcpy(Out, From, (size_t)(Start - From));
+			Out += Start - From;
+			memcpy(Out, Tag, strlen(Tag));
+			Out += strlen(Tag);
+		}
+		From = Next;
+	}
+	if (Out) memcpy(Out, From, strlen(From) + 1);
+	return(Changes);
 }
 
 // Writes the settings with the new target: the file as it was is kept next to it, and the
@@ -981,7 +1028,7 @@ static void KeepInTray(wchar_t* Report, size_t ReportCount)
 // Ends the running Lossless Scaling, writes the settings and starts it again. Needs the
 // right to end it: FALSE in *Allowed when Windows refuses that (it runs elevated and this
 // program does not), and nothing has been touched then.
-static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* NewText, DWORD Target, BOOL* Allowed)
+static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* NewText, const wchar_t* Change, BOOL* Allowed)
 {
 	*Allowed = TRUE;
 	HANDLE Process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, ProcessId);
@@ -993,7 +1040,7 @@ static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* N
 		}
 		else
 		{
-			TvLog(L"Lossless Scaling's target frame rate: could not reach Lossless Scaling to restart it (error %lu).", GetLastError());
+			TvLog(L"Lossless Scaling: could not reach Lossless Scaling to restart it (error %lu).", GetLastError());
 		}
 		return(FRAMEGEN_TARGET_FAILED);
 	}
@@ -1009,7 +1056,7 @@ static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* N
 	// By force: on a normal exit it would write its own settings over ours.
 	if (!TerminateProcess(Process, 0) || WaitForSingleObject(Process, LS_EXIT_WAIT_MS) != WAIT_OBJECT_0)
 	{
-		TvLog(L"Lossless Scaling's target frame rate: could not end Lossless Scaling (error %lu); nothing changed.", GetLastError());
+		TvLog(L"Lossless Scaling: could not end Lossless Scaling (error %lu); nothing changed.", GetLastError());
 		CloseHandle(Process);
 		return(FRAMEGEN_TARGET_FAILED);
 	}
@@ -1051,20 +1098,20 @@ static int RestartWithTarget(DWORD ProcessId, const wchar_t* Path, const char* N
 
 	if (!Written)
 	{
-		TvLog(L"Lossless Scaling's target frame rate: could not write its settings (error %lu); %s.", WriteError,
+		TvLog(L"Lossless Scaling: could not write its settings (error %lu); %s.", WriteError,
 			Started ? L"it was started again as it was" : L"and it could not be started again");
 		return(FRAMEGEN_TARGET_FAILED);
 	}
-	TvLog(L"Lossless Scaling's target frame rate set to %lu; %s.%s%s", Target,
+	TvLog(L"Lossless Scaling's %s; %s.%s%s", Change,
 		Started ? L"it was restarted to take it up" : L"it was ended but could not be started again",
 		WasScaling ? L" It was scaling, which has stopped." : L"", Watch);
 	return(Started ? FRAMEGEN_TARGET_SET : FRAMEGEN_TARGET_FAILED);
 }
 
-static int RestartWithTargetElevated(const wchar_t* Path, DWORD Target)
+static int RestartWithTargetElevated(const wchar_t* Path, DWORD Target, int Hdr)
 {
 	wchar_t Arguments[MAX_PATH + 64];
-	if (swprintf_s(Arguments, _countof(Arguments), L"--framegen-target-elevated %lu %s", Target, Path) < 0)
+	if (swprintf_s(Arguments, _countof(Arguments), L"--framegen-target-elevated %lu %d %s", Target, Hdr, Path) < 0)
 		return(FRAMEGEN_TARGET_FAILED);
 	return(RunFrameGenElevated(Arguments));
 }
@@ -1097,7 +1144,7 @@ static int RunFrameGenElevated(const wchar_t* Arguments)
 
 // The work of FrameGenSetTarget. Elevated: this is the copy that was given administrator
 // rights, which must not ask for them again.
-static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
+static int SetTargetAt(const wchar_t* Path, DWORD Target, int Hdr, BOOL Elevated)
 {
 	DWORD Size = 0;
 	char* Xml = ReadSettings(Path, &Size);
@@ -1107,20 +1154,43 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
 	}
 	int Profiles = 0, Differing = 0;
 	double OldValue = 0;
-	RetargetText(Xml, Target, NULL, &Profiles, &Differing, &OldValue);
-	if (Differing == 0)
+	if (Target) RetargetText(Xml, Target, NULL, &Profiles, &Differing, &OldValue);
+	int HdrChanges = Hdr == LS_HDR_KEEP ? 0 : UpdateHdr(Xml, Hdr, NULL);
+	if (HdrChanges < 0)
+	{
+		TvLog(L"Lossless Scaling: incomplete profile or HDR setting. Nothing changed.");
+		free(Xml);
+		return(FRAMEGEN_TARGET_FAILED);
+	}
+	if (!Differing && !HdrChanges)
 	{
 		free(Xml);
 		return(FRAMEGEN_TARGET_UNCHANGED);
 	}
-	char* NewText = malloc((size_t)Size + 16 * (size_t)Profiles + 1);
-	if (NewText == NULL)
+
+	// Build both edits before stopping LS. HDR alone leaves fractional FPS intact.
+	char* NewText = Xml;
+	wchar_t Change[160] = L"";
+	if (Differing)
 	{
+		NewText = malloc((size_t)Size + 16 * (size_t)Profiles + 1);
+		if (!NewText) { free(Xml); return(FRAMEGEN_TARGET_FAILED); }
+		RetargetText(Xml, Target, NewText, &Profiles, &Differing, &OldValue);
 		free(Xml);
-		return(FRAMEGEN_TARGET_FAILED);
+		swprintf_s(Change, _countof(Change), L"target frame rate set to %lu (was %.0f) in %d profile%s",
+			Target, OldValue, Differing, Differing == 1 ? L"" : L"s");
 	}
-	RetargetText(Xml, Target, NewText, &Profiles, &Differing, &OldValue);
-	free(Xml);
+	if (HdrChanges)
+	{
+		char* Updated = malloc(strlen(NewText) + sizeof("<HdrSupport>false</HdrSupport>") * (size_t)HdrChanges + 1);
+		if (!Updated) { free(NewText); return(FRAMEGEN_TARGET_FAILED); }
+		UpdateHdr(NewText, Hdr, Updated);
+		free(NewText);
+		NewText = Updated;
+		size_t Used = wcslen(Change);
+		swprintf_s(Change + Used, _countof(Change) - Used, L"%sHDR set to %s in %d profile%s",
+			Used ? L", " : L"", Hdr ? L"on" : L"off", HdrChanges, HdrChanges == 1 ? L"" : L"s");
+	}
 
 	int Result;
 	wchar_t Test[MAX_PATH];
@@ -1132,13 +1202,12 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
 		BOOL Written = WriteSettings(Path, NewText);
 		if (Written)
 		{
-			TvLog(L"Lossless Scaling's target frame rate set to %lu (was %.0f) in %d profile%s%s.", Target, OldValue,
-				Differing, Differing == 1 ? L"" : L"s",
+			TvLog(L"Lossless Scaling's %s%s.", Change,
 				State == FRAMEGEN_STOPPED ? L"; it is not running" : L". Test mode: it would be restarted now");
 		}
 		else
 		{
-			TvLog(L"Lossless Scaling's target frame rate: could not write its settings (error %lu).", GetLastError());
+			TvLog(L"Lossless Scaling: could not write its settings (error %lu).", GetLastError());
 		}
 		Result = Written ? FRAMEGEN_TARGET_SET : FRAMEGEN_TARGET_FAILED;
 	}
@@ -1150,21 +1219,20 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
 		if (!Elevated && XboxModeQuery() && LsNeedsAdmin(Pid))
 		{
 			free(NewText);
-			return(RestartWithTargetElevated(Path, Target));
+			return(RestartWithTargetElevated(Path, Target, Hdr));
 		}
 		BOOL Allowed = TRUE;
-		TvLog(L"Lossless Scaling's target frame rate: %.0f in %d profile%s, wanted %lu. Restarting Lossless Scaling.",
-			OldValue, Differing, Differing == 1 ? L"" : L"s", Target);
-		Result = RestartWithTarget(Pid, Path, NewText, Target, &Allowed);
+		TvLog(L"Restarting Lossless Scaling to apply display settings.");
+		Result = RestartWithTarget(Pid, Path, NewText, Change, &Allowed);
 		if (!Allowed)
 		{
 			if (Elevated)
 			{
-				TvLog(L"Lossless Scaling's target frame rate: Windows does not let this program end Lossless Scaling, even as administrator; nothing changed.");
+				TvLog(L"Lossless Scaling: Windows does not let this program end Lossless Scaling, even as administrator; nothing changed.");
 			}
 			else
 			{
-				Result = RestartWithTargetElevated(Path, Target);
+				Result = RestartWithTargetElevated(Path, Target, Hdr);
 			}
 		}
 	}
@@ -1172,38 +1240,55 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, BOOL Elevated)
 	return(Result);
 }
 
-int FrameGenSetTarget(DWORD FramesPerSecond)
+static int SetProfile(DWORD Rate, int Hdr)
 {
 	wchar_t Path[MAX_PATH];
-	if (FramesPerSecond == 0 || !SettingsPath(Path, _countof(Path)))
-	{
+	if ((!Rate && Hdr == LS_HDR_KEEP) || !SettingsPath(Path, _countof(Path)))
 		return(FRAMEGEN_TARGET_UNCHANGED);
+	return(SetTargetAt(Path, Rate, Hdr, FALSE));
+}
+
+int FrameGenSetTarget(DWORD FramesPerSecond)
+{
+	return(SetProfile(FramesPerSecond, LS_HDR_KEEP));
+}
+
+int FrameGenSetDisplay(const TV_CONFIG* Tv, int Screen, BOOL ForceRate)
+{
+	DWORD Rate, Hdr;
+	switch (Screen)
+	{
+		case DISPLAY_TARGET_TV:      Rate = Tv->LsTargetOnTv; Hdr = Tv->LsHdrOnTv; break;
+		case DISPLAY_TARGET_MONITOR: Rate = Tv->LsTargetOnMonitor; Hdr = Tv->LsHdrOnMonitor; break;
+		default:
+			TvLog(L"Lossless Scaling: no active display identified. Keeping current settings.");
+			return(FRAMEGEN_TARGET_UNCHANGED);
 	}
-	return(SetTargetAt(Path, FramesPerSecond, FALSE));
+	return(SetProfile(ForceRate || Tv->LsTargetFollowsScreen ? Rate : 0,
+		Tv->LsHdrFollowsScreen ? (int)Hdr : LS_HDR_KEEP));
 }
 
 int FrameGenSetTargetElevated(const wchar_t* Arguments)
 {
-	// "<frames per second> <path of the settings file>". The path is handed over because
-	// the administrator may be another account, with another settings folder.
+	// Pass both choices and the path because the administrator may be another user.
 	wchar_t* End = NULL;
 	DWORD Target = wcstoul(Arguments, &End, 10);
-	while (End != NULL && *End == L' ')
-	{
-		End++;
-	}
-	if (Target == 0 || End == NULL || *End == L'\0')
-	{
+	if (End == Arguments || *End != L' ' || (Target && (Target < 10 || Target > 1000)))
 		return(FRAMEGEN_TARGET_FAILED);
-	}
-	return(SetTargetAt(End, Target, TRUE));
+	const wchar_t* Value = End + 1;
+	long Hdr = wcstol(Value, &End, 10);
+	if (End == Value || *End != L' ' || Hdr < LS_HDR_KEEP || Hdr > 1 || (!Target && Hdr == LS_HDR_KEEP))
+		return(FRAMEGEN_TARGET_FAILED);
+	while (*End == L' ') End++;
+	if (!*End) return(FRAMEGEN_TARGET_FAILED);
+	return(SetTargetAt(End, Target, (int)Hdr, TRUE));
 }
 
 // A disconnect can arrive before the previous worker has written Settings.xml.
 // Serialize restarts and pick the rate for the screen that is in use now.
 int FrameGenApplyScreenTarget(const TV_CONFIG* Tv)
 {
-	if (!Tv->LsTargetFollowsScreen) return(FRAMEGEN_TARGET_UNCHANGED);
+	if (!Tv->LsTargetFollowsScreen && !Tv->LsHdrFollowsScreen) return(FRAMEGEN_TARGET_UNCHANGED);
 	// Give an immediate reconnect time to claim the display. Only this
 	// detached helper waits. This does not block Sunshine or the desktop.
 	if (!StreamPending()) Sleep(750);
@@ -1213,16 +1298,9 @@ int FrameGenApplyScreenTarget(const TV_CONFIG* Tv)
 	int Result = FRAMEGEN_TARGET_FAILED;
 	if (Wait == WAIT_OBJECT_0 || Wait == WAIT_ABANDONED)
 	{
-		// A saved layout can outlive the virtual display during sleep recovery.
+		// A saved layout can outlive the stream during sleep recovery.
 		// Use Windows' active output, not the presence of that file.
-		int Screen = StreamSettledTarget(Tv);
-		switch (Screen)
-		{
-			case DISPLAY_TARGET_VIRTUAL: Result = FrameGenSetTarget(Tv->LsTargetOnVirtual); break;
-			case DISPLAY_TARGET_TV:      Result = FrameGenSetTarget(Tv->LsTargetOnTv); break;
-			case DISPLAY_TARGET_MONITOR: Result = FrameGenSetTarget(Tv->LsTargetOnMonitor); break;
-			default: TvLog(L"Lossless Scaling: no active display identified; keeping current rate."); break;
-		}
+		Result = FrameGenSetDisplay(Tv, StreamSettledTarget(Tv), FALSE);
 		ReleaseMutex(Lock);
 	}
 	CloseHandle(Lock);
@@ -1232,7 +1310,7 @@ int FrameGenApplyScreenTarget(const TV_CONFIG* Tv)
 void FrameGenFollowScreen(const TV_CONFIG* Tv)
 {
 	wchar_t Path[MAX_PATH];
-	if (!Tv->LsTargetFollowsScreen || !SettingsPath(Path, _countof(Path)) ||
+	if ((!Tv->LsTargetFollowsScreen && !Tv->LsHdrFollowsScreen) || !SettingsPath(Path, _countof(Path)) ||
 		GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES) return;
 
 	// The rest takes seconds (a restart, and in Xbox Mode a watch over its window), so it
