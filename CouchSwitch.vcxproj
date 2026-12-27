@@ -141,6 +141,7 @@
     <ClCompile Include="FrameGen.c" />
     <ClCompile Include="Main.c" />
     <ClCompile Include="Stream.c" />
+    <ClCompile Include="TabletDisplay.c" />
     <ClCompile Include="GameFit.c" />
     <ClCompile Include="WindowLayout.c" />
     <ClCompile Include="MonitorReturn.c" />
@@ -159,6 +160,7 @@
     <ClInclude Include="Main.h" />
     <ClInclude Include="Settings.h" />
     <ClInclude Include="Stream.h" />
+    <ClInclude Include="TabletDisplay.h" />
     <ClInclude Include="GameFit.h" />
     <ClInclude Include="WindowLayout.h" />
     <ClInclude Include="MonitorReturn.h" />

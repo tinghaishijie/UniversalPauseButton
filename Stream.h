@@ -2,6 +2,8 @@
 #include "Tv.h"
 
 int StreamStart(const TV_CONFIG* Tv);
+int StreamTabletStart(const TV_CONFIG* Tv);
+int StreamTabletEnd(const TV_CONFIG* Tv);
 int StreamDesktop(void);
 int StreamEnd(const TV_CONFIG* Tv);
 BOOL StreamPending(void);

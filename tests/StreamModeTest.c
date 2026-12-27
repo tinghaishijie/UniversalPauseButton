@@ -1,4 +1,4 @@
-// From a VS developer prompt, build with Display.c and Tv.c, /DUNICODE
+// From a VS developer prompt, build with Display.c, Tv.c and TabletDisplay.c, /DUNICODE
 // /D_UNICODE and user32.lib advapi32.lib shell32.lib. No display changes.
 #include <assert.h>
 #include <stdio.h>

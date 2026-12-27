@@ -3059,7 +3059,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_GAMEBAR_CHECK, CMD_WINDOWS_CHECK, CMD_STEAM_CHECK, CMD_STEAM_FIT,
-		CMD_STREAM_START, CMD_STREAM_END, CMD_STREAM_DESKTOP, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
+		CMD_STREAM_START, CMD_TABLET_START, CMD_TABLET_END, CMD_STREAM_END, CMD_STREAM_DESKTOP, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
 		CMD_FRAMEGEN_CHECK, CMD_FRAMEGEN_TRAY, CMD_FRAMEGEN_TOGGLE, CMD_FRAMEGEN_TARGET, CMD_FRAMEGEN_TARGET_ELEVATED,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
 	};
@@ -3079,6 +3079,8 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--steam-check", CMD_STEAM_CHECK },
 		{ L"--steam-fit", CMD_STEAM_FIT },
 		{ L"--stream-start", CMD_STREAM_START },
+		{ L"--stream-tablet-start", CMD_TABLET_START },
+		{ L"--stream-tablet-end", CMD_TABLET_END },
 		{ L"--stream-desktop", CMD_STREAM_DESKTOP },
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
@@ -3218,6 +3220,12 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		case CMD_STREAM_START:
 			*ExitCode = StreamStart(Tv);
 			break;
+		case CMD_TABLET_START:
+			*ExitCode = StreamTabletStart(Tv);
+			break;
+		case CMD_TABLET_END:
+			*ExitCode = StreamTabletEnd(Tv);
+			break;
 		case CMD_STREAM_DESKTOP:
 			*ExitCode = StreamDesktop();
 			break;
@@ -3283,7 +3291,8 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			}
 			// Named targets also apply HDR when enabled. A number only changes FPS.
 			int Screen = _wcsicmp(Argument, L"tv") == 0 ? DISPLAY_TARGET_TV :
-				_wcsicmp(Argument, L"monitor") == 0 ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_UNKNOWN;
+				_wcsicmp(Argument, L"monitor") == 0 ? DISPLAY_TARGET_MONITOR :
+				_wcsicmp(Argument, L"tablet") == 0 ? DISPLAY_TARGET_VIRTUAL : DISPLAY_TARGET_UNKNOWN;
 			if (Screen != DISPLAY_TARGET_UNKNOWN)
 			{
 				*ExitCode = FrameGenSetDisplay(Tv, Screen, TRUE);
@@ -3292,7 +3301,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			u32 Rate = wcstoul(Argument, NULL, 10);
 			if (Rate < 10 || Rate > 1000)
 			{
-				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor or a number from 10 to 1000.", Argument);
+				TvLog(L"Lossless Scaling's target frame rate: \"%s\" is not tv, monitor, tablet or a number from 10 to 1000.", Argument);
 				*ExitCode = FRAMEGEN_TARGET_FAILED;
 				break;
 			}
@@ -3379,6 +3388,8 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 		{ IDC_TV_OFF_SHUTDOWN, offsetof(TV_CONFIG, OffOnShutdown) },
 		{ IDC_TV_XBOX_ONLY, offsetof(TV_CONFIG, OnlyInXboxTvMode) },
 		{ IDC_TV_WAKE_USER_ONLY, offsetof(TV_CONFIG, WakeOnlyForUser) },
+		{ IDC_TABLET_HDR, offsetof(TV_CONFIG, TabletHdr) },
+		{ IDC_LS_HDR_TABLET, offsetof(TV_CONFIG, LsHdrOnTablet) },
 		{ IDC_STREAM_TV, offsetof(TV_CONFIG, StreamOnTv) },
 		{ IDC_LS_TARGET_FOLLOWS, offsetof(TV_CONFIG, LsTargetFollowsScreen) },
 		{ IDC_LS_HDR_FOLLOWS, offsetof(TV_CONFIG, LsHdrFollowsScreen) },
@@ -3403,6 +3414,10 @@ static BOOL ReadTvControls(HWND Window, TV_CONFIG* Tv)
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
 	if (!ReadSettingsNumber(Window, IDC_TV_HDMI, 1, 16, &Tv->HdmiPort) ||
+		!ReadSettingsNumber(Window, IDC_TABLET_WIDTH, 640, 8192, &Tv->TabletWidth) ||
+		!ReadSettingsNumber(Window, IDC_TABLET_HEIGHT, 480, 8192, &Tv->TabletHeight) ||
+		!ReadSettingsNumber(Window, IDC_TABLET_HZ, 24, 480, &Tv->TabletHz) ||
+		!ReadSettingsNumber(Window, IDC_LS_TARGET_TABLET, 10, 1000, &Tv->LsTargetOnTablet) ||
 		!ReadSettingsNumber(Window, IDC_LS_TARGET_TV, 10, 1000, &Tv->LsTargetOnTv) ||
 		!ReadSettingsNumber(Window, IDC_LS_TARGET_MONITOR, 10, 1000, &Tv->LsTargetOnMonitor))
 	{
@@ -3605,17 +3620,25 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 			CheckDlgButton(Window, IDC_TV_OFF_SHUTDOWN, Tv->OffOnShutdown ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_XBOX_ONLY, Tv->OnlyInXboxTvMode ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_TV_WAKE_USER_ONLY, Tv->WakeOnlyForUser ? BST_CHECKED : BST_UNCHECKED);
+			SetDlgItemInt(Window, IDC_TABLET_WIDTH, Tv->TabletWidth, FALSE);
+			SetDlgItemInt(Window, IDC_TABLET_HEIGHT, Tv->TabletHeight, FALSE);
+			SetDlgItemInt(Window, IDC_TABLET_HZ, Tv->TabletHz, FALSE);
+			CheckDlgButton(Window, IDC_TABLET_HDR, Tv->TabletHdr ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_STREAM_TV, Tv->StreamOnTv ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_LS_TARGET_FOLLOWS, Tv->LsTargetFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_LS_HDR_FOLLOWS, Tv->LsHdrFollowsScreen ? BST_CHECKED : BST_UNCHECKED);
 			CheckDlgButton(Window, IDC_LS_HDR_TV, Tv->LsHdrOnTv ? BST_CHECKED : BST_UNCHECKED);
 			EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TV), Tv->LsHdrFollowsScreen);
 			CheckDlgButton(Window, IDC_LS_HDR_MONITOR, Tv->LsHdrOnMonitor ? BST_CHECKED : BST_UNCHECKED);
+			CheckDlgButton(Window, IDC_LS_HDR_TABLET, Tv->LsHdrOnTablet ? BST_CHECKED : BST_UNCHECKED);
 			EnableWindow(GetDlgItem(Window, IDC_LS_HDR_MONITOR), Tv->LsHdrFollowsScreen);
+			EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TABLET), Tv->LsHdrFollowsScreen);
 			SetDlgItemInt(Window, IDC_LS_TARGET_TV, Tv->LsTargetOnTv, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_TV, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemInt(Window, IDC_LS_TARGET_MONITOR, Tv->LsTargetOnMonitor, FALSE);
+			SetDlgItemInt(Window, IDC_LS_TARGET_TABLET, Tv->LsTargetOnTablet, FALSE);
 			SendDlgItemMessageW(Window, IDC_LS_TARGET_MONITOR, EM_SETLIMITTEXT, 4, 0);
+			SendDlgItemMessageW(Window, IDC_LS_TARGET_TABLET, EM_SETLIMITTEXT, 4, 0);
 			SetDlgItemTextW(Window, IDC_TV_HOST, Tv->Host);
 			SendDlgItemMessageW(Window, IDC_TV_HOST, EM_SETLIMITTEXT, _countof(Tv->Host) - 1, 0);
 			SendDlgItemMessageW(Window, IDC_TV_PSK, EM_SETLIMITTEXT, 100, 0);
@@ -3639,6 +3662,7 @@ INT_PTR CALLBACK TvSettingsCallback(HWND Window, UINT Message, WPARAM WParam, LP
 					BOOL Match = IsDlgButtonChecked(Window, IDC_LS_HDR_FOLLOWS) == BST_CHECKED;
 					EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TV), Match);
 					EnableWindow(GetDlgItem(Window, IDC_LS_HDR_MONITOR), Match);
+					EnableWindow(GetDlgItem(Window, IDC_LS_HDR_TABLET), Match);
 					return(TRUE);
 				}
 				case IDC_TV_FIND:

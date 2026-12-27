@@ -422,6 +422,12 @@ void TvDefaults(TV_CONFIG* Tv)
 	Tv->WakeOnlyForUser = 1;
 	Tv->StreamOnTv = 1;
 	wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
+	Tv->TabletWidth = 3040;
+	Tv->TabletHeight = 1904;
+	Tv->TabletHz = 165;
+	Tv->TabletHdr = 1;
+	Tv->LsTargetOnTablet = 165;
+	Tv->LsHdrOnTablet = 1;
 	Tv->LsTargetOnTv = 60;
 	Tv->LsTargetOnMonitor = 144;
 	Tv->LsHdrOnTv = 1;
@@ -475,6 +481,12 @@ DWORD TvLoadConfig(HKEY Key, TV_CONFIG* Tv)
 		wcscpy_s(Tv->MonitorId, _countof(Tv->MonitorId), L"SNY");
 	}
 	LoadDword(Key, L"LsTargetFollowsScreen", 0, 1, &Tv->LsTargetFollowsScreen);
+	LoadDword(Key, L"TabletWidth", 640, 8192, &Tv->TabletWidth);
+	LoadDword(Key, L"TabletHeight", 480, 8192, &Tv->TabletHeight);
+	LoadDword(Key, L"TabletHz", 24, 480, &Tv->TabletHz);
+	LoadDword(Key, L"TabletHdr", 0, 1, &Tv->TabletHdr);
+	LoadDword(Key, L"LsTargetOnTablet", 10, 1000, &Tv->LsTargetOnTablet);
+	LoadDword(Key, L"LsHdrOnTablet", 0, 1, &Tv->LsHdrOnTablet);
 	LoadDword(Key, L"LsTargetOnTv", 10, 1000, &Tv->LsTargetOnTv);
 	LoadDword(Key, L"LsTargetOnMonitor", 10, 1000, &Tv->LsTargetOnMonitor);
 	LoadDword(Key, L"LsHdrFollowsScreen", 0, 1, &Tv->LsHdrFollowsScreen);
@@ -496,6 +508,12 @@ DWORD TvSaveConfig(HKEY Key, const TV_CONFIG* Tv)
 		{ L"TvWakeOnlyForUser", Tv->WakeOnlyForUser },
 		{ L"TvStreamOnTv", Tv->StreamOnTv },
 		{ L"LsTargetFollowsScreen", Tv->LsTargetFollowsScreen },
+		{ L"TabletWidth", Tv->TabletWidth },
+		{ L"TabletHeight", Tv->TabletHeight },
+		{ L"TabletHz", Tv->TabletHz },
+		{ L"TabletHdr", Tv->TabletHdr },
+		{ L"LsTargetOnTablet", Tv->LsTargetOnTablet },
+		{ L"LsHdrOnTablet", Tv->LsHdrOnTablet },
 		{ L"LsTargetOnTv", Tv->LsTargetOnTv },
 		{ L"LsTargetOnMonitor", Tv->LsTargetOnMonitor },
 		{ L"LsHdrFollowsScreen", Tv->LsHdrFollowsScreen },

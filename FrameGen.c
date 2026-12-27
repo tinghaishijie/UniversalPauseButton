@@ -1259,6 +1259,7 @@ int FrameGenSetDisplay(const TV_CONFIG* Tv, int Screen, BOOL ForceRate)
 	switch (Screen)
 	{
 		case DISPLAY_TARGET_TV:      Rate = Tv->LsTargetOnTv; Hdr = Tv->LsHdrOnTv; break;
+		case DISPLAY_TARGET_VIRTUAL: Rate = Tv->LsTargetOnTablet; Hdr = Tv->LsHdrOnTablet; break;
 		case DISPLAY_TARGET_MONITOR: Rate = Tv->LsTargetOnMonitor; Hdr = Tv->LsHdrOnMonitor; break;
 		default:
 			TvLog(L"Lossless Scaling: no active display identified. Keeping current settings.");

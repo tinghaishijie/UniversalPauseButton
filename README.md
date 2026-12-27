@@ -9,7 +9,7 @@ Build the native app from a VS 2022 developer prompt with `msbuild CouchSwitch.v
 - **Switch screens** in one step: desk monitor ↔ TV, entering or leaving Xbox Mode and turning the TV on or off along with it.
 - **The TV follows the PC**: off when the PC sleeps, on and set to the right input when it wakes or starts.
 - **Pause any game**, even during "un-pausable" cutscenes, with **Ctrl+Shift+P**, and automatically while the PC sleeps.
-- **Stream games** using the TV output. Pausing, quitting and waking leave that output selected.
+- **Stream games** on the TV output or an optional dedicated tablet display. Pause and resume within the same profile.
 - **Steam's menus on the Select button**, so the Xbox button can stay with Game Bar.
 - **Steam's Big Picture as the home of Xbox Mode**, in place of the Xbox app.
 - **No stray mouse pointer** on the TV: it is hidden in Xbox Mode while nobody moves it.
@@ -64,7 +64,9 @@ All values live under `HKCU\Software\CouchSwitch`. Out-of-range values fall back
 | `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling's target frame rate follows the screen in use (see below). |
 | `LsTargetOnTv` | DWORD | `60` | 10–1000 | That rate, in frames per second, while the picture is on the TV. |
 | `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | The rate while the picture is on the monitor. |
-| `TvStreamOnTv` | DWORD | `1` | 0/1 | Use the physical TV for streams and keep that output selected. |
+| `TvStreamOnTv` | DWORD | `1` | 0/1 | Route regular streams to the physical TV and keep it selected on exit. |
+| `TabletWidth` / `TabletHeight` / `TabletHz` / `TabletHdr` | DWORD | 3040 / 1904 / 165 / 1 | Display modes supported by the driver | Used only by the tablet hooks. |
+| `LsTargetOnTablet` / `LsHdrOnTablet` | DWORD | 165 / 1 | 10–1000 / 0–1 | Tablet Lossless Scaling targets. |
 
 ![Registry](https://github.com/ryanries/UniversalPauseButton/blob/master/registry.png)
 
@@ -94,15 +96,17 @@ Trigger it from the Game Bar widget's display switch button (so it works with a 
 
 **Game streaming (Sunshine / Apollo).** Set the global preparation commands to "<path>\CouchSwitch.exe" --stream-start and "<path>\CouchSwitch.exe" --stream-end. Run both without elevation. Keep the host capture output on automatic and disable any host display, resolution, refresh and HDR overrides.
 
-Leave the **Desktop** command empty. Sunshine can pause and resume its native desktop session. Keep CouchSwitch running so it can handle a resume that skips the preparation command. Hosts still caching an older Desktop command can use the compatibility helper until they reload the app list.
+Leave the Desktop launch command empty and keep CouchSwitch running. The first entry, **Desktop · 电视模式**, uses the global hooks above. If the TV is already active, its resolution, refresh rate and HDR remain unchanged. Otherwise CouchSwitch selects the TV and leaves it selected. Other applications using the global commands retain that behavior.
 
-**Use the TV output for streaming** is enabled by default. When the TV is already the only active output, CouchSwitch keeps its resolution, refresh rate and HDR. Otherwise it switches to the physical TV using the mode Windows remembers. If the TV connection cannot be verified, preparation fails. A session never creates a virtual monitor.
+For **Desktop · 平板模式**, enable `exclude-global-prep-cmd` and set the per-app preparation commands to `--stream-tablet-start` and `--stream-tablet-end` on the same executable. Keep the launch command empty. The tablet entry requires the Zako driver and a connected TV for the return path. It defaults to 3040 × 1904, 165 Hz and HDR. Choose supported modes under **TV and display**. Set the client resolution, frame rate and HDR separately.
 
-The TV stays selected on pause, disconnect, explicit session end and wake. Use the manual display switch to return to the desk. CouchSwitch still handles Xbox Mode, Steam Big Picture and foreground game focus. Lossless Scaling follows an actual screen change if enabled.
+[Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) can configure the two Desktop entries and add the tablet mode to the Zako XML. Supply `-AppsPath`, `-CouchSwitch`, `-DriverSettings` and a new `-BackupDirectory`. It preserves the other applications. Restart Sunshine while idle and refresh the client list. Renaming Desktop can change its app ID.
 
-**Game window.** In a windowed game, open Game Bar → CouchSwitch and check the detected program. Native fills the TV using its exact bounds. Off gives the game control. Previously saved widescreen choices use Native. A program with no saved choice keeps its existing window. Mark as game and Unmark still manage manual rules.
+Pause preserves the selected output. Quit the current session before choosing the other entry. Ending the tablet session, sleep cleanup or host loss returns to the TV and releases the temporary display. If HDMI is unavailable the watcher retries instead of removing the last working screen. An existing Zako panel is left alone.
 
-- During streaming the TV power guard can turn off the panel if it is showing this PC. Pause, disconnect and client timeout leave the panel off. Only the Sunshine Undo hook can wake the panel and select the PC HDMI input when the session started on the TV and the TV is still the selected output. Panel power and Windows output selection are separate.
+**Game window.** In a windowed game, open Game Bar → CouchSwitch and check the detected program. Native fills the TV or tablet using its exact bounds. Off gives the game control. Previously saved widescreen choices use Native. A program with no saved choice keeps its existing window. Mark as game and Unmark still manage manual rules.
+
+- During streaming the TV power guard can turn off the panel if it is showing this PC. Pause, disconnect and client timeout leave the panel off. Only the Sunshine Undo hook can wake the panel and select the PC HDMI input when the session started on the TV and the TV is selected or being restored. Panel power and Windows output selection are separate.
 - Sleep defers clearing the session guard until wake. The watcher keeps the Desktop session resumable. It never reapplies a desktop layout.
 - For a user wake, CouchSwitch checks the selected display and Xbox Mode against the TV settings. With user-only wake enabled, an unattended wake leaves the TV off. If Windows also reports user presence, an incoming stream gets a short head start. A successful connection keeps the TV off. A failed request allows normal TV wake and HDMI selection.
 - For a portable installation, set the optional string `SunshinePortablePath` under `HKCU\Software\CouchSwitch` to the absolute path of `sunshine.exe`. The resident app checks for new launch and resume requests in the local Sunshine log. During a session and for up to one minute after cleanup it can start the configured host once if that process exits with a Windows exception. It ignores normal exits, a replacement instance and other Windows sessions.
@@ -117,7 +121,8 @@ Use --stream-check to log the connection state. The client request is for diagno
 | `--switch-display` / `--switch-tv` / `--switch-monitor` | Switch screens (toggle, or a specific direction) |
 | `--tv-on` / `--tv-off` / `--tv-input` | TV power; select the PC's HDMI input |
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar). The Game Bar widget's volume row does the same with a controller |
-| `--stream-start` / `--stream-end` | Stream hooks, see above |
+| `--stream-start` / `--stream-end` | Default TV hooks |
+| `--stream-tablet-start` / `--stream-tablet-end` | Tablet-only preparation and cleanup |
 | `--stream-check` | Logs whether a stream is seen right now (start hook, connected client); exit code 0 if so |
 | `--cursor-check` | Logs what decides whether the resting pointer is hidden: the setting, Xbox Mode, Game Bar's Gamepad Cursor |
 | `--sleep-check` | Logs what going to sleep would do about the TV right now and how long the TV takes to answer; changes nothing; exit code 0 if the TV would be turned off |
@@ -198,13 +203,13 @@ This needs the main CouchSwitch app and Lossless Scaling to be running; it has n
 | `--framegen-toggle` | Presses Lossless Scaling's shortcut now, for whatever is in front |
 | `--framegen-check` | Logs whether Lossless Scaling is installed, running and scaling, its shortcut and its target frame rate; exit code 0 if a press would go out |
 | `--framegen-tray` | In Xbox Mode, put away an already visible Lossless Scaling settings panel without changing the target or restarting it. |
-| `--framegen-target tv` / `monitor` / `<number>` | Sets Lossless Scaling's target frame rate to the rate for that screen, or to that many frames per second, whatever the setting says; exit code 0 changed, 1 nothing to change, 2 failed |
+| `--framegen-target tv` / `monitor` / `tablet` / `<number>` | Sets Lossless Scaling's target frame rate to the rate for that screen, or to that many frames per second, whatever the setting says; exit code 0 changed, 1 nothing to change, 2 failed |
 
 To test without Lossless Scaling, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\FrameGen.Smoke.ps1`. It works on a made-up settings folder, presses no key and restarts nothing, and the app may keep running.
 
 ### The target frame rate follows the screen
 
-Lossless Scaling can follow the active display when enabled under **TV and display**. The default targets are **TV 60 FPS** and **Monitor 144 FPS**. A stream that keeps the TV active leaves the current profile alone.
+Lossless Scaling can follow the active display. Its default FPS and HDR targets are **TV 60/on**, **monitor 144/off** and **tablet 165/on**. Both settings can be configured independently under **TV and display**.
 
 Lossless Scaling has no way to take a new rate while it runs: it reads its settings file when it starts. So when the rate has to change, CouchSwitch ends Lossless Scaling, writes the rate into the file and starts it again, minimized to the tray. That takes a moment, during which it cannot scale, and a game that is being scaled at that moment is no longer scaled: switch it on again. When every profile has the rate already, nothing is touched, and when Lossless Scaling is not running only the file is changed.
 
@@ -255,7 +260,7 @@ The list is the registry value `WaitWake Capable COD Masks` under `HKLM\SYSTEM\C
 - **一键切换屏幕**：在显示器和电视之间切换，同时进入或退出 Xbox 模式，并开关电视。
 - **电视跟随电脑**：电脑睡眠时关电视，唤醒或开机时开电视并切到对应输入。
 - **暂停任意游戏**：即便是无法暂停的过场动画，按 **Ctrl+Shift+P** 即可；电脑睡眠时也会自动暂停。
-- **游戏串流**使用电视输出。暂停、结束和唤醒后继续保留电视输出。
+- **游戏串流**可选电视或平板模式，暂停后继续使用同一模式。
 - **用 Select 键打开 Steam 菜单**：把 Xbox 键留给 Game Bar。
 - **把 Steam 大屏幕模式设为 Xbox 模式的主页**：代替 Xbox 应用。
 - **电视上不留鼠标指针**：在 Xbox 模式下，没人动鼠标时自动隐藏指针。
@@ -309,7 +314,9 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `LsTargetFollowsScreen` | DWORD | `0` | 0–1 | Lossless Scaling 的目标帧率跟随当前使用的屏幕（见下文）。 |
 | `LsTargetOnTv` | DWORD | `60` | 10–1000 | 画面在电视上时的目标帧率（帧/秒）。 |
 | `LsTargetOnMonitor` | DWORD | `144` | 10–1000 | 画面在显示器上时的目标帧率。 |
-| `TvStreamOnTv` | DWORD | `1` | 0/1 | 串流时切到电视，断开后保留电视输出。 |
+| `TvStreamOnTv` | DWORD | `1` | 0/1 | 普通串流使用实体电视，退出后保留电视输出。 |
+| `TabletWidth` / `TabletHeight` / `TabletHz` / `TabletHdr` | DWORD | 3040 / 1904 / 165 / 1 | 驱动支持的显示模式 | 仅供平板入口使用。 |
+| `LsTargetOnTablet` / `LsHdrOnTablet` | DWORD | 165 / 1 | 10–1000 / 0–1 | 平板独立的小黄鸭目标帧率与 HDR。 |
 
 说明：设置了 `ProcessNameToPause` 时只暂停该进程（切勿填 `svchost.exe`、`lsass.exe` 等系统进程）。睡眠时若未设置该项，则暂停最后的前台进程；你手动暂停的进程不会被自动处理。Xbox Game Bar 覆盖层已从前台跟踪中排除。
 
@@ -336,15 +343,17 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 **游戏串流（Sunshine / Apollo）**。在全局“命令准备”中填入开始命令 "<路径>\CouchSwitch.exe" --stream-start 和结束命令 "<路径>\CouchSwitch.exe" --stream-end，两个命令都不勾选提权。采集显示器留空，关闭串流主机自动切屏以及分辨率、刷新率、HDR 覆盖。
 
-**Desktop** 的应用命令留空，使用 Sunshine 原生的暂停与继续。让 CouchSwitch 保持常驻，接管跳过开始命令的续连。若主机仍缓存旧版 Desktop 命令，兼容进程会保持运行，直至结束会话或主机退出。
+保持 CouchSwitch 常驻，两个 Desktop 的应用启动命令都留空。默认入口 **Desktop · 电视模式** 沿用全局命令。当前已是电视单屏时保持分辨率、刷新率和 HDR。若在显示器上则切到电视，退出后仍留在电视。其他沿用全局命令的应用保持原有行为。
 
-默认开启 **Use the TV output for streaming**。电视已是唯一输出时，保持当前分辨率、刷新率与 HDR。其他情况下，使用 Windows 记住的电视模式切到实体电视。无法确认电视连接时，准备命令返回失败。串流不创建虚拟屏。
+**Desktop · 平板模式** 跳过全局准备命令（`exclude-global-prep-cmd`），仅在这个入口配置 `--stream-tablet-start` 和 `--stream-tablet-end`。需要 Zako 驱动和已连接的电视。平板默认使用 3040 × 1904、165 Hz、HDR，可在 **TV and display** 中改为驱动支持的其他模式。客户端的视频分辨率、帧率和 HDR 需独立设置。
 
-暂停、断开、主动结束或睡眠唤醒后均保留电视输出。需要回到书桌时，手动切换显示器。Xbox 模式、Steam 大屏幕与游戏焦点保护仍然有效。启用 Lossless Scaling 跟随屏幕后，只在输出实际变化时切换对应的配置。
+可用 [Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) 配置两个 Desktop 入口和驱动支持的平板模式。传入 `-AppsPath`、`-CouchSwitch`、`-DriverSettings` 和新的备份目录 `-BackupDirectory`。在没有串流时重启 Sunshine，并刷新客户端应用列表。原 Desktop 更名可能改变应用 ID。
 
-**游戏窗口。** 在游戏内使用窗口模式，打开 Game Bar → CouchSwitch 并确认程序名。“原生全屏”将窗口铺满电视，“不干预”由游戏管理窗口。旧的宽屏规则按原生全屏处理。未选择过的游戏保留其原有窗口。仍可手动标记和取消标记游戏。
+暂停保留当前屏幕，切换模式前请先结束会话。退出平板串流、睡眠后清理或主机异常退出时，程序切回电视，再释放临时屏幕。若电视无法连接，常驻程序会保留可用画面并重试。若已有其他程序创建的 Zako 屏幕，平板入口会停止准备。
 
-- 串流期间只有电视正在显示本机画面时才会关闭面板。暂停、普通断开和掉线都不会自动打开电视。只有 Sunshine 执行结束命令（Undo），且会话原本就从电视开始、当前仍为电视输出、电脑未进入睡眠时，才会开电视并选择电脑的 HDMI 输入。面板电源与 Windows 输出选择分开管理。
+**游戏窗口。** 在游戏内使用窗口模式，打开 Game Bar → CouchSwitch 并确认程序名。“原生全屏”将窗口铺满电视或平板，“不干预”由游戏管理窗口。旧的宽屏规则按原生全屏处理。未选择过的游戏保留其原有窗口。仍可手动标记和取消标记游戏。
+
+- 串流期间只有电视正在显示本机画面时才会关闭面板。暂停、普通断开和掉线都不会自动打开电视。只有 Sunshine 执行结束命令（Undo），且会话原本就从电视开始、当前为电视输出或正从平板返回电视、电脑未进入睡眠时，才会开电视并选择电脑的 HDMI 输入。面板电源与 Windows 输出选择分开管理。
 - 串流中睡眠时，常驻程序在唤醒后清理会话标记，保留电视输出和 Desktop 续连能力。
 - 唤醒时，程序按当前的屏幕和 Xbox 模式判断电视是否跟随电脑。启用「仅有人在场时唤醒」时，无人操作的网络或定时唤醒会保持电视关闭。如果 Windows 还发来了有人操作的通知，程序会先给串流留出连接时间。串流正常建立就保持电视关闭。若请求失败，则允许按原有设置开电视并选择电脑的 HDMI 输入。
 - 使用便携版时，可将 `HKCU\Software\CouchSwitch` 下的字符串 `SunshinePortablePath` 设为 `sunshine.exe` 的完整路径。程序会在本地 Sunshine 日志中检查睡眠之后新到达的连接请求。串流期间和屏幕恢复后的一分钟内，若该进程因 Windows 异常退出，可自动启动一次。正常退出、已有新实例或属于其他 Windows 会话时不会重启。
@@ -359,7 +368,8 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `--switch-display` / `--switch-tv` / `--switch-monitor` | 切换屏幕（来回切，或指定方向） |
 | `--tv-on` / `--tv-off` / `--tv-input` | 电视开关机；切到电脑的 HDMI 输入 |
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁）。Game Bar 小组件的音量行可以用手柄控制 |
-| `--stream-start` / `--stream-end` | 串流钩子，见上 |
+| `--stream-start` / `--stream-end` | 默认电视入口 |
+| `--stream-tablet-start` / `--stream-tablet-end` | 平板入口的准备和清理命令 |
 | `--stream-check` | 记录此刻是否检测到串流（开始钩子、已连接的客户端）；检测到时退出码为 0 |
 | `--cursor-check` | 记录决定是否隐藏静止指针的几个条件：设置、Xbox 模式、Game Bar 的手柄光标 |
 | `--sleep-check` | 记录此刻睡眠会怎样处理电视，以及电视应答要多久；不做任何改动；会关电视时退出码为 0 |
@@ -439,13 +449,13 @@ CouchSwitch 仅在 Steam 大屏幕位于前台时通过 XInput 和 Raw Input 监
 | `--framegen-toggle` | 立刻按一次 Lossless Scaling 的快捷键，作用于当前在前台的窗口 |
 | `--framegen-check` | 在日志里记录 Lossless Scaling 是否已安装、在运行、正在补帧，以及它的快捷键和目标帧率；按下去会发送时退出码为 0 |
 | `--framegen-tray` | 在 Xbox 模式下收起已经弹出的小黄鸭设置窗口，保留当前进程和目标帧率。 |
-| `--framegen-target tv` / `monitor` / `<数字>` | 不管设置如何，把 Lossless Scaling 的目标帧率设成对应屏幕的那一档，或指定的帧数；退出码 0 表示已修改，1 表示无需修改，2 表示失败 |
+| `--framegen-target tv` / `monitor` / `tablet` / `<数字>` | 不管设置如何，把 Lossless Scaling 的目标帧率设成对应屏幕的那一档，或指定的帧数；退出码 0 表示已修改，1 表示无需修改，2 表示失败 |
 
 没有 Lossless Scaling 也能测试：运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\FrameGen.Smoke.ps1`。它只用一个临时生成的设置文件夹，不会按任何键，也不会重启任何程序，CouchSwitch 可以保持运行。
 
 ### 目标帧率跟随屏幕
 
-在 **TV and display** 中启用 Lossless Scaling 跟随屏幕后，电视和显示器的目标帧率可分别设置，默认为 **60 FPS** 和 **144 FPS**。串流时电视已经是唯一输出，则保留现有配置。
+在 **TV and display** 中可独立设置小黄鸭跟随显示设备的目标帧率与 HDR。默认值为电视 60 FPS、HDR 开，显示器 144 FPS、HDR 关，平板 165 FPS、HDR 开。
 
 Lossless Scaling 运行中无法接收新的帧率，它只在启动时读设置文件。所以需要改帧率时，CouchSwitch 会结束 Lossless Scaling，把帧率写进文件，再把它启动起来并最小化到托盘。这需要一小会儿，期间不能补帧；如果当时有游戏正在补帧，补帧会停掉，需要再开一次。所有配置档已经是目标帧率时什么都不会动；Lossless Scaling 没在运行时只改文件。
 

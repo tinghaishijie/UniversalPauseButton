@@ -147,6 +147,12 @@ try {
         New-Item -ItemType File -Path $snapshot | Out-Null
         Check 'stream uses the TV profile' ((Run '--framegen-target follow') -eq 0 -and (HdrValues) -eq 'true,true' -and (Targets) -eq '75,75')
         Check 'one backup holds both original settings' ([IO.File]::ReadAllText($Settings + '.couchswitch.bak') -ceq $xml)
+        [IO.File]::WriteAllBytes($snapshot, [byte[]](1,0,0,0,1,0,0,0,1,0,0,0))
+        Check 'tablet follows its own profile' ((Run '--framegen-target follow') -eq 0 -and (Targets) -eq '165,165' -and (HdrValues) -eq 'true,true')
+        SetOption LsTargetOnTablet 120
+        SetOption LsHdrOnTablet 0
+        Check 'tablet settings can be changed independently' ((Run '--framegen-target tablet') -eq 0 -and (Targets) -eq '120,120' -and (HdrValues) -eq 'false,false')
+        Check 'TV profile stays independent' ((Run '--framegen-target tv') -eq 0 -and (Targets) -eq '75,75' -and (HdrValues) -eq 'true,true')
         Remove-Item -LiteralPath $snapshot
         Check 'manually selecting the monitor changes both' ((Run '--framegen-target follow') -eq 0 -and (HdrValues) -eq 'false,false' -and (Targets) -eq '144,144')
         SetOption LsHdrOnMonitor 1

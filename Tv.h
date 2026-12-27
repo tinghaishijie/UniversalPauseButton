@@ -21,6 +21,7 @@ typedef struct _TV_CONFIG
 	DWORD OnlyInXboxTvMode;      // Only do the above in Xbox Mode with the TV as the only display.
 	DWORD WakeOnlyForUser;       // On wake, turn the TV on only once a person is there (not on Wake-on-LAN).
 	DWORD StreamOnTv;         // Use the TV output, retaining its Windows mode.
+	DWORD TabletWidth, TabletHeight, TabletHz, TabletHdr; // Only the tablet entry uses these.
 	wchar_t MonitorId[16];       // How the TV shows up as a monitor: start of its model ID ("SNY").
 	// Not about the TV, but about which screen is in use. See FrameGen.h.
 	DWORD LsTargetFollowsScreen; // Lossless Scaling's target frame rate follows the screen.
@@ -28,6 +29,7 @@ typedef struct _TV_CONFIG
 	DWORD LsTargetOnMonitor;     // Desktop monitor target.
 	DWORD LsHdrFollowsScreen;    // Controls LS profiles independently of Windows HDR.
 	DWORD LsHdrOnTv, LsHdrOnMonitor;
+	DWORD LsTargetOnTablet, LsHdrOnTablet;
 } TV_CONFIG;
 
 // Result codes of the blocking TV calls.

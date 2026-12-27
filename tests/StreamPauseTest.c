@@ -34,8 +34,8 @@ HWND SteamBigPictureWindow(void) { abort(); }
 HWND SteamStreamForeground(BOOL Resident) { abort(); }
 BOOL SteamReturnToApp(STREAM_APP App) { abort(); }
 BOOL SteamFitBigPicture(HWND Window) { abort(); }
-void WindowLayoutBefore(void) { abort(); }
-void WindowLayoutAfter(BOOL ReturningToMonitor) { abort(); }
+void WindowLayoutBefore(void) { assert(DisplayFakeMode() >= 0); }
+void WindowLayoutAfter(BOOL ReturningToMonitor) { assert(DisplayFakeMode() >= 0 && !ReturningToMonitor); }
 
 int main(void)
 {
@@ -80,6 +80,33 @@ int main(void)
 	Sleep(1800);
 	assert(!StreamPending() && Wakes==1 && Inputs==1);
 	puts("PASS: Undo during sleep cannot wake the TV");
+	// App-specific Do and Undo must never change another entry's session.
+	assert(Tv.TabletWidth == 3040 && Tv.TabletHeight == 1904 && Tv.TabletHz == 165 && Tv.TabletHdr);
+	assert(Tv.LsTargetOnTablet == 165 && Tv.LsHdrOnTablet);
+	assert(Mark(L"client") && StreamTabletStart(&Tv)==0);
+	Session = SessionTime();
+	assert(Session && TabletWatch() && StreamSettledTarget(&Tv)==DISPLAY_TARGET_VIRTUAL);
+	assert(StreamStart(&Tv)!=0 && StreamEnd(&Tv)==0 && SessionTime()==Session);
+	assert(StreamTabletStart(&Tv)==0 && SessionTime()==Session);
+	Sleep(1100);
+	Remove(L"client");
+	Sleep(3100);
+	assert(SessionTime()==Session && TabletWatch() && Wakes==1);
+	assert(Mark(L"client"));
+	Sleep(2000);
+	assert(SessionTime()==Session && StreamSettledTarget(&Tv)==DISPLAY_TARGET_VIRTUAL);
+	Remove(L"client");
+	assert(StreamTabletEnd(&Tv)==0 && !StreamPending() && !FileExists(WATCH_FILE));
+	assert(StreamSettledTarget(&Tv)==DISPLAY_TARGET_TV && Wakes==2 && Inputs==2);
+	assert(StreamStart(&Tv)==0 && !TabletWatch());
+	assert(StreamTabletStart(&Tv)!=0 && StreamTabletEnd(&Tv)==0 && StreamPending());
+	assert(StreamEnd(&Tv)==0 && !StreamPending() && Wakes==3 && Inputs==3);
+	puts("PASS: tablet pause, resume, profile isolation, wrong Undo and return to TV");
+	assert(StreamTabletStart(&Tv)==0 && Mark(L"client.stopped"));
+	Sleep(4200);
+	assert(!StreamPending() && !FileExists(WATCH_FILE) && Wakes==3 && Inputs==3);
+	Remove(L"client.stopped");
+	puts("PASS: abnormal tablet exit returns to the TV output without waking it");
 	Remove(L"CouchSwitch.log");
 	RemoveDirectoryW(Dir);
 	return 0;
