@@ -2870,7 +2870,7 @@ void TvHandleSuspend(BOOL Direct)
 	gTvFollowsPc = StreamSleep ? StreamWakeTv : TvAutomationAllowed(&Tv);
 	if (StreamSleep)
 	{
-		TvLog(L"PC sleep during stream: TV left alone. Wake policy on current display: %s.",
+		TvLog(L"PC sleep during stream: TV left alone. TV wake policy: %s.",
 			!gTvFollowsPc || !Tv.OnOnResume ? L"leave TV off" :
 			Tv.WakeOnlyForUser ? L"wait for a user wake" : L"turn TV on at resume");
 	}

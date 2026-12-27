@@ -17,7 +17,7 @@
 
 typedef struct
 {
-	BOOL WakeOnEnd; // Preserve TV power handling for sessions started on the TV.
+	DWORD Reserved; // Keep the old state layout. Ignore the former start-screen flag.
 	BOOL Fake;
 	BOOL Tablet; // Only true when this session reserved a previously absent panel.
 } STREAM_STATE;
@@ -202,7 +202,7 @@ static BOOL Finish(const TV_CONFIG* Tv, END_REASON Reason)
 	if (!StreamPending()) return TRUE;
 	STREAM_STATE State;
 	if (!LoadState(&State)) return FALSE;
-	BOOL Wake = Reason == END_UNDO && State.WakeOnEnd && TvIsConfigured(Tv) &&
+	BOOL Wake = Reason == END_UNDO && TvIsConfigured(Tv) &&
 		!StreamSleepRequested() && (State.Tablet || DisplayTvIsOnly(Tv));
 	BOOL Ready = TRUE;
 	if (Wake)
@@ -436,7 +436,7 @@ static int Begin(const TV_CONFIG* Tv, BOOL Resume, BOOL Tablet)
 
 	if (!ContinueTablet && (Tablet || Tv->StreamOnTv || WasTv))
 	{
-		STREAM_STATE State = { WasTv, Fake, Tablet };
+		STREAM_STATE State = { 0, Fake, Tablet };
 		if (!SaveState(&State))
 		{
 			TvLog(L"Stream: could not record session. Leaving screens alone.");
@@ -687,12 +687,13 @@ BOOL StreamSuspend(const TV_CONFIG* Tv, BOOL* FollowOnWake)
 	if (Tv) RememberHostLog();
 	if (!StreamPending()) return(FALSE);
 	if (!Mark(SLEEP_FILE)) TvLog(L"Stream: failed to record sleep.");
-	// The TV remains selected, including after waking from this stream.
+	// A tablet session returns to the TV on wake, even when it started
+	// at the desk. The caller still checks user presence and reconnection.
 	if (Tv && FollowOnWake)
 	{
 		STREAM_STATE State;
 		*FollowOnWake = LoadState(&State) && State.Tablet ?
-			State.WakeOnEnd && TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) : TvAutomationAllowed(Tv);
+			TvIsConfigured(Tv) && TvXboxModeOrUnrestricted(Tv) : TvAutomationAllowed(Tv);
 	}
 	NotifyWatcher();
 	return(TRUE);
@@ -803,7 +804,7 @@ static DWORD WINAPI WatchThread(void* Parameter)
 			Seen = TRUE;
 		}
 		// UDP sockets close on pause too. Never discard the guard or the
-		// original WakeOnEnd decision while the Sunshine app can resume.
+		// session profile while the Sunshine app can resume.
 		if (Pending && !Sleeping && !Paused && Host == TV_STREAM_HOST_IDLE &&
 			Now - Last >= (Seen ? 1800ULL : 45000ULL))
 		{

@@ -254,6 +254,8 @@ try {
     Check 'switches to TV before Xbox and Steam' ($text -match '(?s)would show Windows on the TV only.*would enter Xbox Mode.*would open Steam Big Picture')
     Check 'TV profile applies after the switch' (TargetIs 60)
     Check 'does not turn the TV on' (-not (State).power)
+    # The fake switch records the request. Model the resulting active TV for Undo.
+    $env:COUCHSWITCH_FAKE_TV_MODE = '1'
     $changes = @(Select-String -Path $Log -SimpleMatch 'target frame rate set to').Count
     Run '--stream-end' | Out-Null
     Run '--stream-start' | Out-Null
@@ -261,9 +263,9 @@ try {
     Check 'immediate reconnect skips intermediate frame-rate restarts' ((TargetIs 60) -and @(Select-String -Path $Log -SimpleMatch 'target frame rate set to').Count -eq $changes)
     Check '--stream-end succeeds and clears the guard' ((Run '--stream-end') -eq 0 -and -not (Test-Path "$Dir\stream.active"))
     $text = Get-Content $Log -Raw
-    Check 'end only clears the guard' ($text -match 'session ended. Keeping the current Windows output' -and -not (Test-Path "$Dir\stream.display"))
+    Check 'end clears the guard and retains the TV output' ($text -match 'session ended. Keeping the current Windows output' -and -not (Test-Path "$Dir\stream.display"))
     Check 'disconnect keeps TV rate' (TargetIs 60)
-    Check 'the TV is still off afterwards' (-not (State).power)
+    Check 'explicit exit after a monitor start powers the TV on' ((State).power -and (State).hdmi -eq 3)
     Control 'power=1&hdmi=2'
     Run '--stream-start' | Out-Null
     Check 'a TV that is showing something else is left on' ((State).power)
@@ -398,6 +400,19 @@ try {
     Check 'stream cleanup completes after a switch to TV' (WaitUntil { -not (Test-Path "$Dir\stream.display") } 5)
     Start-Sleep -Milliseconds 1300
     Check 'local wake follows the selected TV' (WaitUntil { (State).power } 7)
+    StopApp
+
+    # The resident sees Xbox Mode after the switch. The launch hook sees a desk monitor.
+    Control 'power=0&hdmi=2'
+    StartApp '1'
+    $env:COUCHSWITCH_FAKE_TV_MODE = '0'
+    Check 'tablet session starts at the desk' ((Run '--stream-tablet-start') -eq 0)
+    Power $Suspend
+    Run '--stream-tablet-end' | Out-Null
+    Power $ResumeAutomatic
+    Check 'tablet cleanup on network wake stays dark' (WaitUntil { -not (Test-Path "$Dir\stream.display") -and -not (State).power } 6)
+    Power $ResumeUser
+    Check 'user wake after a desk to tablet session selects the TV' (WaitUntil { (State).power -and (State).hdmi -eq 3 } 7)
     StopApp
 
     'Stream recovery with a slow TV or a host that stops unexpectedly:'

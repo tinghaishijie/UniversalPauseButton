@@ -20,7 +20,6 @@ static BOOL SelectInput(BOOL (*Cancelled)(void))
 	return TRUE;
 }
 #define GetTickCount64() (GetTickCount64() + Jump)
-#define TvIsConfigured(t) TRUE
 #define TvIsShowingPcWithin(t,ms) FALSE
 #define TvWakeUnless(t,ms,r,c) MockWake(c)
 #define TvSelectPcUnless(t,r,c) SelectInput(c)
@@ -48,6 +47,8 @@ int main(void)
 	assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_STREAM",Client));
 	TV_CONFIG Tv;
 	TvDefaults(&Tv);
+	Tv.Enabled = TRUE;
+	wcscpy_s(Tv.Host, _countof(Tv.Host), L"localhost");
 	HANDLE Event = CreateEventW(NULL,FALSE,FALSE,L"Local\\CouchSwitch.StreamPauseTestEvent");
 	assert(Event && Mark(L"client") && StreamStart(&Tv)==0);
 	ULONGLONG Session = SessionTime();
@@ -107,6 +108,31 @@ int main(void)
 	assert(!StreamPending() && !FileExists(WATCH_FILE) && Wakes==3 && Inputs==3);
 	Remove(L"client.stopped");
 	puts("PASS: abnormal tablet exit returns to the TV output without waking it");
+	// Simulate a monitor at launch, then Xbox Mode on the destination.
+	// No real devices or network calls are used in this test.
+	for (int tablet = 0; tablet <= 1; ++tablet)
+	{
+		LONG before = Wakes;
+		assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_TV_MODE", L"0"));
+		assert(StartMode(&Tv, tablet) == 0 && StreamPending());
+		assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_TV_MODE", L"1"));
+		assert(EndMode(&Tv, tablet) == 0 && !StreamPending());
+		assert(Wakes == before + 1 && Inputs == Wakes);
+		assert(EndMode(&Tv, tablet) == 0 && Wakes == before + 1);
+
+		assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_TV_MODE", L"0"));
+		assert(StartMode(&Tv, tablet) == 0 && StreamPending());
+		assert(SetEnvironmentVariableW(L"COUCHSWITCH_FAKE_TV_MODE", L"1"));
+		BOOL follow = FALSE;
+		assert(StreamSuspend(&Tv, &follow) && follow);
+		TvStreamClear();
+		assert(EndMode(&Tv, tablet) == 0 && StreamPending());
+		StreamResume();
+		for (int i = 0; i < 60 && StreamPending(); ++i) Sleep(100);
+		assert(!StreamPending() && !StreamSleepRequested() && !FileExists(WATCH_FILE));
+		assert(Wakes == before + 1 && Inputs == Wakes);
+	}
+	puts("PASS: desk to either profile, explicit exit wakes once, local wake eligible, sleep cleanup stays dark");
 	Remove(L"CouchSwitch.log");
 	RemoveDirectoryW(Dir);
 	return 0;

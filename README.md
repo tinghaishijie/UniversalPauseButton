@@ -100,15 +100,15 @@ Leave the Desktop launch command empty and keep CouchSwitch running. The first e
 
 For **Desktop · 平板模式**, enable `exclude-global-prep-cmd` and set the per-app preparation commands to `--stream-tablet-start` and `--stream-tablet-end` on the same executable. Keep the launch command empty. The tablet entry requires the Zako driver and a connected TV for the return path. It defaults to 3040 × 1904, 165 Hz and HDR. Choose supported modes under **TV and display**. Set the client resolution, frame rate and HDR separately.
 
-[Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) can configure the two Desktop entries and add the tablet mode to the Zako XML. Supply `-AppsPath`, `-CouchSwitch`, `-DriverSettings` and a new `-BackupDirectory`. It preserves the other applications. Restart Sunshine while idle and refresh the client list. The installer adds a blue TV cover and an orange tablet cover when an entry still uses the default wallpaper. Sunshine can assign new app IDs after a name or cover change. Refresh Moonlight and update any pinned shortcuts if needed.
+[Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) can configure the two Desktop entries and add the tablet mode to the Zako XML. Supply `-AppsPath`, `-CouchSwitch`, `-DriverSettings` and a new `-BackupDirectory`. It preserves the other applications. Restart Sunshine while idle and refresh the client list. If Windows still lacks the new resolution, restart the idle Zako adapter or reboot before using the tablet entry. Restarting Sunshine alone may leave the driver’s mode list cached. The installer adds a blue TV cover and an orange tablet cover when an entry still uses the default wallpaper. Sunshine can assign new app IDs after a name or cover change. Refresh Moonlight and update any pinned shortcuts if needed.
 
 Pause preserves the selected output. Quit the current session before choosing the other entry. Ending the tablet session, sleep cleanup or host loss returns to the TV and releases the temporary display. If HDMI is unavailable the watcher retries instead of removing the last working screen. An existing Zako panel is left alone.
 
 **Game window.** In a windowed game, open Game Bar → CouchSwitch and check the detected program. Native fills the TV or tablet using its exact bounds. Off gives the game control. Previously saved widescreen choices use Native. A program with no saved choice keeps its existing window. Mark as game and Unmark still manage manual rules.
 
-- During streaming the TV power guard can turn off the panel if it is showing this PC. Pause, disconnect and client timeout leave the panel off. Only the Sunshine Undo hook can wake the panel and select the PC HDMI input when the session started on the TV and the TV is selected or being restored. Panel power and Windows output selection are separate.
+- During streaming the TV power guard can turn off the panel if it is showing this PC. Pause, disconnect and client timeout leave the panel off. For either profile, an explicit exit (Sunshine Undo) wakes the configured TV and selects the PC input when the TV is selected or being restored, even if you started at the desk. Panel power and Windows output selection are separate.
 - Sleep defers clearing the session guard until wake. The watcher keeps the Desktop session resumable. It never reapplies a desktop layout.
-- For a user wake, CouchSwitch checks the selected display and Xbox Mode against the TV settings. With user-only wake enabled, an unattended wake leaves the TV off. If Windows also reports user presence, an incoming stream gets a short head start. A successful connection keeps the TV off. A failed request allows normal TV wake and HDMI selection.
+- On a local wake, both profiles follow the TV and Xbox Mode settings for the wake destination, regardless of the display used at launch. With user-only wake enabled, an unattended wake leaves the TV off. If Windows also reports user presence, an incoming stream gets a short head start. A successful connection keeps the TV off. A failed request allows normal TV wake and HDMI selection.
 - For a portable installation, set the optional string `SunshinePortablePath` under `HKCU\Software\CouchSwitch` to the absolute path of `sunshine.exe`. The resident app checks for new launch and resume requests in the local Sunshine log. During a session and for up to one minute after cleanup it can start the configured host once if that process exits with a Windows exception. It ignores normal exits, a replacement instance and other Windows sessions.
 - If Sunshine exits unexpectedly, the watcher clears the stream guard without turning on the TV. Lossless Scaling follows the active display when enabled.
 
@@ -347,15 +347,15 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 **Desktop · 平板模式** 跳过全局准备命令（`exclude-global-prep-cmd`），仅在这个入口配置 `--stream-tablet-start` 和 `--stream-tablet-end`。需要 Zako 驱动和已连接的电视。平板默认使用 3040 × 1904、165 Hz、HDR，可在 **TV and display** 中改为驱动支持的其他模式。客户端的视频分辨率、帧率和 HDR 需独立设置。
 
-可用 [Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) 配置两个 Desktop 入口和驱动支持的平板模式。传入 `-AppsPath`、`-CouchSwitch`、`-DriverSettings` 和新的备份目录 `-BackupDirectory`。在没有串流时重启 Sunshine，并刷新客户端应用列表。安装脚本会将默认壁纸替换为蓝色电视和橙色平板封面。改名或更换封面可能改变应用 ID，刷新 Moonlight 列表后，旧快捷方式如有失效可重新固定。
+可用 [Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) 配置两个 Desktop 入口和驱动支持的平板模式。传入 `-AppsPath`、`-CouchSwitch`、`-DriverSettings` 和新的备份目录 `-BackupDirectory`。在没有串流时重启 Sunshine，并刷新客户端应用列表。若 Windows 仍未列出新分辨率，可能是 Zako 驱动缓存了旧模式。可在虚拟屏未使用时重启 Zako 适配器或重启电脑，再使用平板入口。安装脚本会将默认壁纸替换为蓝色电视和橙色平板封面。改名或更换封面可能改变应用 ID，刷新 Moonlight 列表后，旧快捷方式如有失效可重新固定。
 
 暂停保留当前屏幕，切换模式前请先结束会话。退出平板串流、睡眠后清理或主机异常退出时，程序切回电视，再释放临时屏幕。若电视无法连接，常驻程序会保留可用画面并重试。若已有其他程序创建的 Zako 屏幕，平板入口会停止准备。
 
 **游戏窗口。** 在游戏内使用窗口模式，打开 Game Bar → CouchSwitch 并确认程序名。“原生全屏”将窗口铺满电视或平板，“不干预”由游戏管理窗口。旧的宽屏规则按原生全屏处理。未选择过的游戏保留其原有窗口。仍可手动标记和取消标记游戏。
 
-- 串流期间只有电视正在显示本机画面时才会关闭面板。暂停、普通断开和掉线都不会自动打开电视。只有 Sunshine 执行结束命令（Undo），且会话原本就从电视开始、当前为电视输出或正从平板返回电视、电脑未进入睡眠时，才会开电视并选择电脑的 HDMI 输入。面板电源与 Windows 输出选择分开管理。
+- 串流期间只有电视正在显示本机画面时才会关闭面板。暂停、普通断开和掉线都不会自动打开电视。两种模式都支持从桌面显示器或电视开始。主动退出（Sunshine 执行 Undo）时，若电脑未进入睡眠，且当前为电视输出或正从平板返回电视，程序会打开已配置的电视并选择电脑的 HDMI 输入。面板电源与 Windows 输出选择分开管理。
 - 串流中睡眠时，常驻程序在唤醒后清理会话标记，保留电视输出和 Desktop 续连能力。
-- 唤醒时，程序按当前的屏幕和 Xbox 模式判断电视是否跟随电脑。启用「仅有人在场时唤醒」时，无人操作的网络或定时唤醒会保持电视关闭。如果 Windows 还发来了有人操作的通知，程序会先给串流留出连接时间。串流正常建立就保持电视关闭。若请求失败，则允许按原有设置开电视并选择电脑的 HDMI 输入。
+- 本地唤醒时，程序按唤醒后使用的屏幕和 Xbox 模式设置判断电视是否跟随电脑。平板模式按返回电视处理，串流前使用的屏幕不影响判断。启用「仅有人在场时唤醒」时，无人操作的网络或定时唤醒会保持电视关闭。如果 Windows 还发来了有人操作的通知，程序会先给串流留出连接时间。串流正常建立就保持电视关闭。若请求失败，则允许按原有设置开电视并选择电脑的 HDMI 输入。
 - 使用便携版时，可将 `HKCU\Software\CouchSwitch` 下的字符串 `SunshinePortablePath` 设为 `sunshine.exe` 的完整路径。程序会在本地 Sunshine 日志中检查睡眠之后新到达的连接请求。串流期间和屏幕恢复后的一分钟内，若该进程因 Windows 异常退出，可自动启动一次。正常退出、已有新实例或属于其他 Windows 会话时不会重启。
 - 主机异常退出后，常驻程序会确认主机状态并清理会话标记，不打开电视。
 
