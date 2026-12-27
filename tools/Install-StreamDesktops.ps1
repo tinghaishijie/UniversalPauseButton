@@ -52,9 +52,31 @@ if ($tablet.Count) {
 } else {
     $pad = $tv | ConvertTo-Json -Depth 50 | ConvertFrom-Json
     $pad.name = $tabletName
+    if ($pad.PSObject.Properties['image-path']) { $pad.'image-path' = 'desktop' }
 }
 $pad | Add-Member -Force -MemberType NoteProperty -Name 'exclude-global-prep-cmd' -Value 'true'
 $pad | Add-Member -Force -MemberType NoteProperty -Name 'prep-cmd' -Value $hooks
+# A customized cover belongs to the user. Only replace the wallpaper/default
+# or re-install the matching bundled cover. Sunshine resolves names in config/covers.
+function Install-DesktopCover($App, [string]$Name) {
+    $prior = $App.'image-path'
+    if ($prior -and $prior -notin 'desktop','desktop.png',$Name) {return}
+    $source = Join-Path $PSScriptRoot "StreamCovers\$Name"
+    $folder = Join-Path (Split-Path -Parent $AppsPath) 'covers'
+    $target = Join-Path $folder $Name
+    $expected = (Get-FileHash -LiteralPath $source).Hash
+    if (!(Test-Path -LiteralPath $target)) {
+        [void][IO.Directory]::CreateDirectory($folder)
+        [IO.File]::Copy($source, $target, $false)
+    }
+    if ((Get-FileHash -LiteralPath $target).Hash -ne $expected) {
+        throw "Existing cover differs. Keeping the original file: $target"
+    }
+    if ($App.PSObject.Properties['image-path']) { $App.'image-path' = $Name }
+    else { $App | Add-Member -MemberType NoteProperty -Name 'image-path' -Value $Name }
+}
+Install-DesktopCover $tv 'couchswitch-tv.png'
+Install-DesktopCover $pad 'couchswitch-tablet.png'
 $others = @($config.apps | Where-Object { $_.name -notin $tvName,$tabletName })
 $config.apps = @($tv,$pad) + $others
 $newJson = $config | ConvertTo-Json -Depth 50

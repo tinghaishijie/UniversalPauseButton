@@ -100,7 +100,7 @@ Leave the Desktop launch command empty and keep CouchSwitch running. The first e
 
 For **Desktop · 平板模式**, enable `exclude-global-prep-cmd` and set the per-app preparation commands to `--stream-tablet-start` and `--stream-tablet-end` on the same executable. Keep the launch command empty. The tablet entry requires the Zako driver and a connected TV for the return path. It defaults to 3040 × 1904, 165 Hz and HDR. Choose supported modes under **TV and display**. Set the client resolution, frame rate and HDR separately.
 
-[Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) can configure the two Desktop entries and add the tablet mode to the Zako XML. Supply `-AppsPath`, `-CouchSwitch`, `-DriverSettings` and a new `-BackupDirectory`. It preserves the other applications. Restart Sunshine while idle and refresh the client list. Renaming Desktop can change its app ID.
+[Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) can configure the two Desktop entries and add the tablet mode to the Zako XML. Supply `-AppsPath`, `-CouchSwitch`, `-DriverSettings` and a new `-BackupDirectory`. It preserves the other applications. Restart Sunshine while idle and refresh the client list. The installer adds a blue TV cover and an orange tablet cover when an entry still uses the default wallpaper. Sunshine can assign new app IDs after a name or cover change. Refresh Moonlight and update any pinned shortcuts if needed.
 
 Pause preserves the selected output. Quit the current session before choosing the other entry. Ending the tablet session, sleep cleanup or host loss returns to the TV and releases the temporary display. If HDMI is unavailable the watcher retries instead of removing the last working screen. An existing Zako panel is left alone.
 
@@ -347,7 +347,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 **Desktop · 平板模式** 跳过全局准备命令（`exclude-global-prep-cmd`），仅在这个入口配置 `--stream-tablet-start` 和 `--stream-tablet-end`。需要 Zako 驱动和已连接的电视。平板默认使用 3040 × 1904、165 Hz、HDR，可在 **TV and display** 中改为驱动支持的其他模式。客户端的视频分辨率、帧率和 HDR 需独立设置。
 
-可用 [Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) 配置两个 Desktop 入口和驱动支持的平板模式。传入 `-AppsPath`、`-CouchSwitch`、`-DriverSettings` 和新的备份目录 `-BackupDirectory`。在没有串流时重启 Sunshine，并刷新客户端应用列表。原 Desktop 更名可能改变应用 ID。
+可用 [Install-StreamDesktops.ps1](tools/Install-StreamDesktops.ps1) 配置两个 Desktop 入口和驱动支持的平板模式。传入 `-AppsPath`、`-CouchSwitch`、`-DriverSettings` 和新的备份目录 `-BackupDirectory`。在没有串流时重启 Sunshine，并刷新客户端应用列表。安装脚本会将默认壁纸替换为蓝色电视和橙色平板封面。改名或更换封面可能改变应用 ID，刷新 Moonlight 列表后，旧快捷方式如有失效可重新固定。
 
 暂停保留当前屏幕，切换模式前请先结束会话。退出平板串流、睡眠后清理或主机异常退出时，程序切回电视，再释放临时屏幕。若电视无法连接，常驻程序会保留可用画面并重试。若已有其他程序创建的 Zako 屏幕，平板入口会停止准备。
 
