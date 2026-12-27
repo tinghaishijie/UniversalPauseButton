@@ -61,6 +61,38 @@ static volatile LONG gEnabled = 0;
 static volatile LONG gSelectWatching = FALSE;   // Published by the Select worker only.
 static HANDLE gSelectChanged;    // Auto-reset. Created once on the main thread.
 static volatile LONG PictureSleeping;
+static HWND volatile RecoveryWindow;
+#define RECOVERY_BUTTONS (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_START)
+#define RECOVERY_HOLD_MS 5000
+
+typedef struct
+{
+	DWORD Candidates;
+	ULONGLONG Started, Last;
+	BOOL Fired;
+} RECOVERY_HOLD;
+
+// Each bit is a distinct controller/source, not a button. Never add up
+// partial chords across pads, or count time spent asleep or disconnected.
+static BOOL HoldForTv(RECOVERY_HOLD* Hold, DWORD Pads, ULONGLONG Now)
+{
+	if (!Pads)
+	{
+		ZeroMemory(Hold, sizeof(*Hold));
+		return FALSE;
+	}
+	if (Hold->Fired) return FALSE;
+	Hold->Candidates &= Pads;
+	if (!Hold->Candidates || Now - Hold->Last > 500)
+	{
+		Hold->Candidates = Pads;
+		Hold->Started = Now;
+	}
+	Hold->Last = Now;
+	if (Now - Hold->Started < RECOVERY_HOLD_MS) return FALSE;
+	Hold->Fired = TRUE;
+	return TRUE;
+}
 static XINPUT_GET_STATE gGetState = NULL;
 
 // ---- test hooks ------------------------------------------------------------
@@ -312,7 +344,7 @@ static BOOL ResolveXInput(void)
 // virtual controller next to the real one, and both report the same press. Returns
 // FALSE when no controller is connected. Asking about an empty slot is slow, so empty
 // slots are only looked at again every couple of seconds.
-static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld)
+static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld, DWORD* Chord)
 {
 	static ULONGLONG ProbeAt[XUSER_MAX_COUNT] = { 0 };
 	wchar_t Fake[MAX_PATH];
@@ -323,7 +355,9 @@ static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld)
 	*TriggerHeld = FALSE;
 	if (FakePadPath(Fake, _countof(Fake)))
 	{
-		return(ReadFakePad(Fake, Buttons));
+		BOOL Ok = ReadFakePad(Fake, Buttons);
+		if (Ok && *Buttons == RECOVERY_BUTTONS) *Chord |= 1;
+		return Ok;
 	}
 	if (gGetState == NULL)
 	{
@@ -348,6 +382,7 @@ static BOOL ReadPad(WORD* Buttons, BOOL* TriggerHeld)
 		{
 			*TriggerHeld = TRUE;
 		}
+		else if (State.Gamepad.wButtons == RECOVERY_BUTTONS) *Chord |= 1u << i;
 	}
 	return(Any);
 }
@@ -380,6 +415,7 @@ typedef struct _RAW_PAD
 	PHIDP_PREPARSED_DATA Preparsed;   // NULL: not an XInput-type controller, ignored.
 	BOOL Back;
 	BOOL Others;                      // Another button, the d-pad or a trigger.
+	BOOL Recovery;
 	BOOL HasHat;
 	BOOL HasCombinedTriggers;
 	LONG HatMin, HatMax;
@@ -391,6 +427,7 @@ static BOOL gRawListening = FALSE;
 static BOOL gRawUnavailable = FALSE;
 static RAW_PAD gRawPads[RAW_MAX_PADS];
 static int gRawPadCount = 0;
+static unsigned RawGeneration;
 
 // Some descriptors store an unsigned range in a signed field, e.g. 0..65535 as 0..-1.
 static void RawValueRange(const HIDP_VALUE_CAPS* Caps, LONG* Min, LONG* Max)
@@ -512,6 +549,7 @@ static void RawForgetPad(HANDLE Device)
 		{
 			free(gRawPads[i].Preparsed);
 			gRawPads[i] = gRawPads[--gRawPadCount];
+			RawGeneration++;
 			return;
 		}
 	}
@@ -524,6 +562,8 @@ static void RawDecode(RAW_PAD* Pad, PCHAR Report, ULONG ReportSize)
 	ULONG Value = 0;
 	BOOL Back = FALSE;
 	BOOL Others = FALSE;
+	unsigned Chord = 0;
+	BOOL Extra = FALSE;
 
 	if (HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_BUTTON, 0, Usages, &Count, Pad->Preparsed,
 		Report, ReportSize) != HIDP_STATUS_SUCCESS)
@@ -532,6 +572,14 @@ static void RawDecode(RAW_PAD* Pad, PCHAR Report, ULONG ReportSize)
 	}
 	for (ULONG i = 0; i < Count; i++)
 	{
+		// XInput HID usages: shoulder buttons 5 and 6, Start 8.
+		switch (Usages[i])
+		{
+			case 5: Chord |= 1; break;
+			case 6: Chord |= 2; break;
+			case 8: Chord |= 4; break;
+			default: Extra = TRUE; break;
+		}
 		if (Usages[i] == RAW_BACK_BUTTON)
 		{
 			Back = TRUE;
@@ -546,7 +594,7 @@ static void RawDecode(RAW_PAD* Pad, PCHAR Report, ULONG ReportSize)
 		&Value, Pad->Preparsed, Report, ReportSize) == HIDP_STATUS_SUCCESS &&
 		(LONG)Value >= Pad->HatMin && (LONG)Value <= Pad->HatMax)
 	{
-		Others = TRUE;
+		Extra = Others = TRUE;
 	}
 	if (Pad->HasCombinedTriggers && HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, HID_USAGE_GENERIC_Z,
 		&Value, Pad->Preparsed, Report, ReportSize) == HIDP_STATUS_SUCCESS)
@@ -560,9 +608,10 @@ static void RawDecode(RAW_PAD* Pad, PCHAR Report, ULONG ReportSize)
 		}
 		if (Off * 100 > Range * RAW_TRIGGER_PERCENT)
 		{
-			Others = TRUE;
+			Extra = Others = TRUE;
 		}
 	}
+	Pad->Recovery = !Extra && Chord == 7;
 	Pad->Back = Back;
 	Pad->Others = Others;
 }
@@ -690,7 +739,7 @@ static void RawStop(void)
 }
 
 // Combines the XInput-type controllers seen through Raw Input. Returns how many there are.
-static int RawState(BOOL* Back, BOOL* Others)
+static int RawState(BOOL* Back, BOOL* Others, DWORD* Chord)
 {
 	int Pads = 0;
 	*Back = FALSE;
@@ -702,6 +751,7 @@ static int RawState(BOOL* Back, BOOL* Others)
 			continue;
 		}
 		Pads++;
+		if (Chord && gRawPads[i].Recovery) *Chord |= 1u << (XUSER_MAX_COUNT + i);
 		*Back = *Back || gRawPads[i].Back;
 		*Others = *Others || gRawPads[i].Others;
 	}
@@ -717,6 +767,8 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 	HANDLE Changed = (HANDLE)Parameter;
 	DWORD Delay = INFINITE;
 	BOOL Armed = FALSE;
+	RECOVERY_HOLD Hold = {0};
+	unsigned Generation = 0;
 
 	for (;;)
 	{
@@ -730,7 +782,8 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 			Armed = FALSE;
 			BOOL Watch = SelectActive();
 			InterlockedExchange(&gSelectWatching, Watch);
-			if (!Watch)
+			if (!RecoveryWindow || PictureSleeping) ZeroMemory(&Hold, sizeof(Hold));
+			if (!Watch && (!RecoveryWindow || PictureSleeping))
 			{
 				RawStop();
 				if (gRawWindow != NULL)
@@ -752,9 +805,23 @@ static DWORD WINAPI SteamKeysThread(LPVOID Parameter)
 		BOOL RawBack = FALSE;
 		BOOL RawOthers = FALSE;
 
+		DWORD Chord = 0;
 		RawPump();
-		BOOL AnyXInput = ReadPad(&Buttons, &TriggerHeld);
-		BOOL AnyRaw = RawState(&RawBack, &RawOthers) > 0;
+		BOOL AnyXInput = ReadPad(&Buttons, &TriggerHeld, &Chord);
+		BOOL AnyRaw = RawState(&RawBack, &RawOthers, &Chord) > 0;
+		if (Generation != RawGeneration)
+		{
+			Generation = RawGeneration;
+			ZeroMemory(&Hold, sizeof(Hold));
+		}
+		HWND Receiver = RecoveryWindow;
+		if (HoldForTv(&Hold, Receiver && !PictureSleeping ? Chord : 0, GetTickCount64()))
+			PostMessageW(Receiver, WM_EMERGENCY_TV, 0, 0);
+		if (!gSelectWatching)
+		{
+			Delay = (AnyXInput || AnyRaw) ? 40 : 250;
+			continue;
+		}
 		if (!AnyXInput && !AnyRaw)
 		{
 			WasDown = FALSE;
@@ -825,7 +892,7 @@ static BOOL SteamKeysStart(void)
 
 void SteamKeysForegroundChanged(void)
 {
-	if (gEnabled) SetEvent(gSelectChanged);
+	if (gEnabled || RecoveryWindow) SetEvent(gSelectChanged);
 }
 
 DWORD SteamKeysConnectedPads(void)
@@ -860,6 +927,13 @@ void SteamKeysEnable(BOOL Enabled)
 	{
 		SetEvent(gSelectChanged);
 	}
+}
+
+void SteamKeysRecovery(HWND Receiver)
+{
+	if (Receiver == RecoveryWindow || (Receiver && !SteamKeysStart())) return;
+	InterlockedExchangePointer((PVOID volatile*)&RecoveryWindow, Receiver);
+	SetEvent(gSelectChanged);
 }
 
 // ---- the Xbox button belongs to Game Bar -------------------------------------
@@ -1393,7 +1467,7 @@ void SteamKeysDescribe(wchar_t* Text, size_t TextCount)
 		RawStart();
 		Sleep(300);
 		RawPump();
-		RawPads = RawState(&RawBack, &RawOthers);
+		RawPads = RawState(&RawBack, &RawOthers, NULL);
 		RawStop();
 	}
 

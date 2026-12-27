@@ -104,6 +104,10 @@ For **Desktop · 平板模式**, enable `exclude-global-prep-cmd` and set the pe
 
 Pause preserves the selected output. Quit the current session before choosing the other entry. Ending the tablet session, sleep cleanup or host loss returns to the TV and releases the temporary display. If HDMI is unavailable the watcher retries instead of removing the last working screen. An existing Zako panel is left alone.
 
+CouchSwitch checks the Sunshine process ID and start time to detect a quick restart. A pause has no time limit. At startup and after wake, the resident app checks whether Windows is showing only a Zako display. If it finds no active or resumable session, it tries to restore TV output without powering on the panel. If the session record is missing or truncated, a separate tablet record can identify the temporary display. CouchSwitch skips driver removal if it cannot verify ownership.
+
+**Emergency return to TV**. While only the Zako display is active, hold **LB + RB + Start (Menu)** on one controller for **5 seconds**, or run `CouchSwitch.exe --recover-tv`. The shortcut works with the Select feature disabled. This overrides the tablet session, requests TV power and the PC HDMI input, and restores the TV profile. It may interrupt capture. Sunshine and the game stay running.
+
 **Game window.** In a windowed game, open Game Bar → CouchSwitch and check the detected program. Native fills the TV or tablet using its exact bounds. Off gives the game control. Previously saved widescreen choices use Native. A program with no saved choice keeps its existing window. Mark as game and Unmark still manage manual rules.
 
 - During streaming the TV power guard can turn off the panel if it is showing this PC. Pause, disconnect and client timeout leave the panel off. For either profile, an explicit exit (Sunshine Undo) wakes the configured TV and selects the PC input when the TV is selected or being restored, even if you started at the desk. Panel power and Windows output selection are separate.
@@ -123,6 +127,7 @@ Use --stream-check to log the connection state. The client request is for diagno
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | TV volume (falls back to remote-control keys if the TV refuses, e.g. with a soundbar). The Game Bar widget's volume row does the same with a controller |
 | `--stream-start` / `--stream-end` | Default TV hooks |
 | `--stream-tablet-start` / `--stream-tablet-end` | Tablet-only preparation and cleanup |
+| `--recover-tv` | Emergency return from Zako-only output to the TV |
 | `--stream-check` | Logs whether a stream is seen right now (start hook, connected client); exit code 0 if so |
 | `--cursor-check` | Logs what decides whether the resting pointer is hidden: the setting, Xbox Mode, Game Bar's Gamepad Cursor |
 | `--sleep-check` | Logs what going to sleep would do about the TV right now and how long the TV takes to answer; changes nothing; exit code 0 if the TV would be turned off |
@@ -351,6 +356,10 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 
 暂停保留当前屏幕，切换模式前请先结束会话。退出平板串流、睡眠后清理或主机异常退出时，程序切回电视，再释放临时屏幕。若电视无法连接，常驻程序会保留可用画面并重试。若已有其他程序创建的 Zako 屏幕，平板入口会停止准备。
 
+暂停没有超时限制。CouchSwitch 通过进程号和启动时间识别 Sunshine 快速重启。常驻程序启动或电脑唤醒后，如果 Windows 仅在 Zako 虚拟屏上输出，且没有正在串流或可继续的会话，程序会尝试恢复电视输出。这项清理操作不会主动开电视。主记录丢失或被截断时，程序会读取平板备份记录。无法确认虚拟屏归属时会保留该设备。
+
+**紧急切回电视**。仅在 Zako 是唯一输出时生效。在同一个手柄上同时按住 **LB + RB + Start（菜单键）5 秒**，或运行 `CouchSwitch.exe --recover-tv`。无需启用 Select 功能。程序会接管当前平板会话，尝试打开电视、选择电脑的 HDMI 输入并恢复电视配置。串流画面可能中断，游戏和 Sunshine 会继续运行。
+
 **游戏窗口。** 在游戏内使用窗口模式，打开 Game Bar → CouchSwitch 并确认程序名。“原生全屏”将窗口铺满电视或平板，“不干预”由游戏管理窗口。旧的宽屏规则按原生全屏处理。未选择过的游戏保留其原有窗口。仍可手动标记和取消标记游戏。
 
 - 串流期间只有电视正在显示本机画面时才会关闭面板。暂停、普通断开和掉线都不会自动打开电视。两种模式都支持从桌面显示器或电视开始。主动退出（Sunshine 执行 Undo）时，若电脑未进入睡眠，且当前为电视输出或正从平板返回电视，程序会打开已配置的电视并选择电脑的 HDMI 输入。面板电源与 Windows 输出选择分开管理。
@@ -370,6 +379,7 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 | `--tv-volume-up` / `--tv-volume-down` / `--tv-mute` | 电视音量（电视拒绝时改发遥控器按键，例如接了回音壁）。Game Bar 小组件的音量行可以用手柄控制 |
 | `--stream-start` / `--stream-end` | 默认电视入口 |
 | `--stream-tablet-start` / `--stream-tablet-end` | 平板入口的准备和清理命令 |
+| `--recover-tv` | 仅在 Zako 虚拟屏上输出时紧急切回电视 |
 | `--stream-check` | 记录此刻是否检测到串流（开始钩子、已连接的客户端）；检测到时退出码为 0 |
 | `--cursor-check` | 记录决定是否隐藏静止指针的几个条件：设置、Xbox 模式、Game Bar 的手柄光标 |
 | `--sleep-check` | 记录此刻睡眠会怎样处理电视，以及电视应答要多久；不做任何改动；会关电视时退出码为 0 |

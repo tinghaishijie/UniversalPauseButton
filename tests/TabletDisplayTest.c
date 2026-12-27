@@ -56,6 +56,19 @@ LONG DisplayQueryPaths(UINT32 Flags, DISPLAYCONFIG_PATH_INFO** Paths, UINT32* Co
 
 int main(void)
 {
+	TABLET_ID owner = { {123,0}, 7, L"DISPLAY#test" }, other = owner;
+	assert(SamePanel(&owner, &other) && !SamePanel(NULL, &other));
+	other.Target++;
+	assert(!SamePanel(&owner, &other));
+	other = owner;
+	other.Adapter.HighPart++;
+	assert(!SamePanel(&owner, &other));
+	other = owner;
+	other.Device[8] = L'X';
+	assert(!SamePanel(&owner, &other));
+	ZeroMemory(&other, sizeof(other));
+	assert(!SamePanel(&other, &other));
+	puts("PASS: reject unowned, different adapter, target and monitor path");
 	TV_CONFIG tv = {0};
 	tv.TabletWidth = Width = 3040;
 	tv.TabletHeight = Height = 1904;

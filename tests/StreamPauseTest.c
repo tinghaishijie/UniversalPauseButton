@@ -5,7 +5,19 @@
 #include "../Display.h"
 #include "../Stream.h"
 #include <shellapi.h>
-static LONG Wakes, Inputs;
+static LONG Wakes, Inputs, Changes;
+static volatile LONG MockPid = 100, CreatedAt = 123;
+static BOOL VirtualOnly;
+static BOOL Identity(DWORD* Pid, FILETIME* Created)
+{
+	if (!MockPid) return FALSE;
+	*Pid = MockPid;
+	*Created = (FILETIME){(DWORD)CreatedAt, 0};
+	return TRUE;
+}
+#define TvStreamHostIdentity Identity
+#define DisplayCurrentTarget(t) (VirtualOnly ? DISPLAY_TARGET_VIRTUAL : DisplayCurrentTarget(t))
+#define DisplaySwitchMode(t,which) (abort(), FALSE)
 static ULONGLONG Jump;
 static BOOL MockWake(BOOL (*Cancelled)(void))
 {
@@ -28,7 +40,7 @@ static BOOL SelectInput(BOOL (*Cancelled)(void))
 #define CreateMutexW(a,b,c) CreateMutexW(a,b,L"Local\\CouchSwitch.StreamPauseTestLock")
 #define OpenEventW(a,b,c) OpenEventW(a,b,L"Local\\CouchSwitch.StreamPauseTestEvent")
 #include "../Stream.c"
-void FrameGenFollowScreen(const TV_CONFIG* Tv) {}
+void FrameGenFollowScreen(const TV_CONFIG* Tv) { InterlockedIncrement(&Changes); }
 HWND SteamBigPictureWindow(void) { abort(); }
 HWND SteamStreamForeground(BOOL Resident) { abort(); }
 BOOL SteamReturnToApp(STREAM_APP App) { abort(); }
@@ -133,6 +145,79 @@ int main(void)
 		assert(Wakes == before + 1 && Inputs == Wakes);
 	}
 	puts("PASS: desk to either profile, explicit exit wakes once, local wake eligible, sleep cleanup stays dark");
+	// Replace Sunshine without giving the watcher even one "no host" poll.
+	LONG before = Wakes;
+	assert(StreamTabletStart(&Tv) == 0);
+	assert(FileExists(BACKUP_FILE));
+	Remove(STATE_FILE);
+	assert(StreamPending() && StreamSettledTarget(&Tv) == DISPLAY_TARGET_VIRTUAL);
+	MockPid = 0;
+	Jump += 120000;
+	Sleep(2100);
+	assert(StreamPending() && Wakes == before); // inaccessible identity is inconclusive
+	MockPid = 100;
+	CreatedAt++; // even the same PID may have been recycled
+	for (int i=0; i<45 && StreamPending(); ++i) Sleep(100);
+	assert(!StreamPending() && !FileExists(WATCH_FILE) && Wakes == before);
+	puts("PASS: lost primary record, unknown identity, PID reuse and rapid host restart");
+
+	assert(StreamTabletStart(&Tv) == 0);
+	assert(Mark(STATE_FILE)); // truncated record
+	before++;
+	assert(StreamTabletEnd(&Tv) == 0 && !StreamPending() && Wakes == before);
+	assert(Mark(L"client") && StreamTabletStart(&Tv) == 0);
+	MockPid++;
+	Sleep(2000);
+	assert(StreamPending() && Wakes == before); // no automatic takeover of a live client
+	Remove(L"client");
+	for (int i=0; i<45 && StreamPending(); ++i) Sleep(100);
+	assert(!StreamPending() && Wakes == before);
+	puts("PASS: truncated record recovers from backup, replacement while streaming waits for idle");
+
+	VirtualOnly = TRUE;
+	LONG n = Changes;
+	assert(Mark(L"client"));
+	ScheduleRecoveryCheck(1);
+	Sleep(1900);
+	assert(Changes == n);
+	Remove(L"client");
+	ScheduleRecoveryCheck(1);
+	for (int i=0; i<40 && Changes==n; ++i) Sleep(100);
+	assert(Changes == n+1 && Wakes == before);
+	assert(StreamTabletStart(&Tv) == 0);
+	assert(RecoverOutput(&Tv, FALSE) && StreamPending());
+	before++;
+	assert(StreamEmergencyTv(&Tv) && !StreamPending() && Wakes == before);
+	assert(Inputs == Wakes && !FileExists(WATCH_FILE));
+	assert(StreamTabletStart(&Tv) == 0);
+	assert(Mark(STATE_FILE) && Mark(BACKUP_FILE));
+	assert(RecoverOutput(&Tv, FALSE) && StreamPending() && TabletWatch());
+	assert(StreamEnd(&Tv) == 0 && StreamPending() && TabletWatch());
+	before++;
+	assert(StreamTabletEnd(&Tv) == 0 && !StreamPending() && Wakes == before);
+	assert(!TvStreamHookIsSet() && !FileExists(WATCH_FILE));
+	assert(StreamTabletStart(&Tv) == 0);
+	Remove(STATE_FILE);
+	Remove(BACKUP_FILE);
+	assert(RecoverOutput(&Tv, FALSE) && TabletWatch() && TvStreamHookIsSet());
+	before++;
+	assert(StreamEmergencyTv(&Tv) && Wakes == before && Inputs == Wakes);
+	assert(!FileExists(WATCH_FILE) && !TvStreamHookIsSet());
+	puts("PASS: double record loss preserves pause, matching Undo and manual TV recovery");
+	assert(StreamTabletStart(&Tv) == 0);
+	HANDLE Guard = LockStream();
+	assert(Guard && StreamSuspend(&Tv, NULL));
+	assert(!StreamEmergencyTv(&Tv) && StreamSleepRequested() && Wakes == before);
+	StreamResume();
+	// Simulate a stale sleep marker while the physical output is still unavailable.
+	before++;
+	assert(StreamEmergencyTv(&Tv) && !StreamSleepRequested() && !StreamPending());
+	assert(Wakes == before && Inputs == Wakes);
+	UnlockStream(Guard);
+	puts("PASS: emergency return blocked during suspend and available after wake with pending cleanup");
+	VirtualOnly = FALSE;
+	assert(StreamEmergencyTv(&Tv) && Wakes == before);
+	puts("PASS: orphan-only recovery, active client guard, emergency override and physical TV no-op");
 	Remove(L"CouchSwitch.log");
 	RemoveDirectoryW(Dir);
 	return 0;

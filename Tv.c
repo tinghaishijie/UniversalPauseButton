@@ -172,6 +172,22 @@ static int StreamHostProcesses(DWORD* Ids, int Maximum)
 	return(Count);
 }
 
+BOOL TvStreamHostIdentity(DWORD* Pid, FILETIME* Created)
+{
+	wchar_t Fake[MAX_PATH];
+	DWORD Ids[2];
+	if (FakeStreamPath(Fake, _countof(Fake)) || StreamHostProcesses(Ids, 2) != 1) return FALSE;
+	HANDLE Host = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, Ids[0]);
+	if (!Host) return FALSE;
+	FILETIME Start, Exit, Kernel, User;
+	BOOL Ok = GetProcessTimes(Host, &Start, &Exit, &Kernel, &User);
+	CloseHandle(Host);
+	if (!Ok) return FALSE;
+	*Pid = Ids[0];
+	*Created = Start;
+	return TRUE;
+}
+
 HANDLE TvOpenStreamHost(const wchar_t* Exe)
 {
 	DWORD Ids[8], Session;

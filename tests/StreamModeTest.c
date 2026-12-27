@@ -15,26 +15,41 @@ static LONG Route(const TV_CONFIG* Tv, BOOL ToTv, BOOL Validate)
 	if (!Ignore) OnTv = TRUE;
 	return ERROR_SUCCESS;
 }
+static int Releases;
+static BOOL ReleasePanel(void) { assert(OnTv); ++Releases; return TRUE; }
+#include "../TabletDisplay.h"
+static LONG RejectCreate(const TV_CONFIG* Tv, BOOL Create, BOOL* Created)
+{
+	assert(Create);
+	*Created = FALSE;
+	return ERROR_DEVICE_NOT_CONNECTED;
+}
+#define TabletConnect RejectCreate
+#define TabletRelease(id) ReleasePanel()
 #define DisplayTvIsOnly TvOnly
 #define DisplayTargetConnected ConnectedTv
 #define DisplaySwitch Route
 #define DisplayFakeMode() (-1)
 #define Sleep(ms) ((void)0)
 #define GetFileAttributesW(f) (Sleeping ? 0 : INVALID_FILE_ATTRIBUTES)
-#define TvDataPath(n,p,c) TRUE
+// A failed create must not even attempt to read the session or adopt a panel.
+#define TvDataPath(n,p,c) ((void)(p), abort(), FALSE)
+#define TvLog(...) ((void)0)
 #include "../Stream.c"
-void FrameGenFollowScreen(const TV_CONFIG* Tv) { abort(); }
-HWND SteamBigPictureWindow(void) { abort(); }
+void FrameGenFollowScreen(const TV_CONFIG* Tv) {}
+HWND SteamBigPictureWindow(void) { return NULL; }
 HWND SteamStreamForeground(BOOL Resident) { abort(); }
 BOOL SteamReturnToApp(STREAM_APP App) { abort(); }
-BOOL SteamFitBigPicture(HWND Window) { abort(); }
-void WindowLayoutBefore(void) { abort(); }
-void WindowLayoutAfter(BOOL ReturningToMonitor) { abort(); }
+BOOL SteamFitBigPicture(HWND Window) { return TRUE; }
+void WindowLayoutBefore(void) {}
+void WindowLayoutAfter(BOOL ReturningToMonitor) { assert(!ReturningToMonitor); }
 
 int main(void)
 {
 	TV_CONFIG tv = {0};
 	tv.StreamOnTv = TRUE;
+	assert(ConnectTablet(&tv, TRUE) == ERROR_DEVICE_NOT_CONNECTED && !Releases);
+	puts("PASS: failed driver create cannot take ownership of a different panel");
 	OnTv = TRUE;
 	assert(EnsureTvOutput(&tv) == ERROR_SUCCESS && !Switches);
 	puts("PASS: active TV needs no switch or reconfiguration");
@@ -51,5 +66,12 @@ int main(void)
 	assert(EnsureTvOutput(&tv) == ERROR_SUCCESS && Switches == 3 && Queries == 3);
 	assert(EnsureTvOutput(&tv) == ERROR_SUCCESS && Switches == 3);
 	puts("PASS: missing TV, rejected request, timeout, stable TV and no duplicate route");
+	TABLET_ID Owned = {0};
+	OnTv = Connected = FALSE;
+	assert(!ReturnFromTablet(&tv, FALSE, &Owned) && !Releases && Switches == 3);
+	Connected = TRUE;
+	assert(ReturnFromTablet(&tv, FALSE, &Owned) && Releases == 1 && Switches == 4);
+	assert(ReturnFromTablet(&tv, FALSE, NULL) && Releases == 1 && Switches == 4);
+	puts("PASS: retain tablet until HDMI returns, release only with ownership");
 	return 0;
 }

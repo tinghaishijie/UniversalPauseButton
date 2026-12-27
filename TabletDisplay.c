@@ -70,9 +70,15 @@ static LONG FindZako(DISPLAYCONFIG_PATH_INFO* Target)
 	for (UINT32 i = 0; i < Count; i++)
 	{
 		if (!Paths[i].targetInfo.targetAvailable || !DisplayIsZako(&Paths[i])) continue;
+		// DESTROYMONITOR has no target argument. Multiple distinct panels
+		// cannot be managed safely, even if one of them is ours.
+		if (Result == ERROR_SUCCESS)
+		{
+			if (!DisplaySameTarget(Target, &Paths[i])) { Result = ERROR_BUSY; break; }
+			if (Target->flags & DISPLAYCONFIG_PATH_ACTIVE) continue;
+		}
 		*Target = Paths[i];
 		Result = ERROR_SUCCESS;
-		if (Paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) break;
 	}
 	free(Paths);
 	return(Result);
@@ -215,10 +221,12 @@ static void RememberTablet(const TV_CONFIG* Tv)
 	TvLog(L"Stream: Zako database mode not confirmed (apply result %ld). Using the live mode.", Result);
 }
 
-LONG TabletConnect(const TV_CONFIG* Tv, BOOL Create)
+LONG TabletConnect(const TV_CONFIG* Tv, BOOL Create, BOOL* Created)
 {
+	*Created = FALSE;
 	if (DisplayFakeMode() >= 0)
 	{
+		*Created = Create;
 		TvLog(L"Test mode: virtual only, %lux%lu at %lu Hz, HDR %s.", Tv->TabletWidth,
 			Tv->TabletHeight, Tv->TabletHz, Tv->TabletHdr ? L"on" : L"off");
 		return(ERROR_SUCCESS);
@@ -227,8 +235,13 @@ LONG TabletConnect(const TV_CONFIG* Tv, BOOL Create)
 	const wchar_t* Panel = Tv->TabletWidth == 3040 && Tv->TabletHeight == 1904 ?
 		L"CREATEMONITOR {474B0D21-071B-4AE8-909A-27A54CBCD52A}:[800,0.01,600][18.95,11.85]" :
 		L"CREATEMONITOR {A4701086-2910-498C-BC3C-FA61A0987C60}:[900,0.01,500][18.95,11.85]";
-	if (Create && !ZakoCommand(Panel))
-		return(ERROR_DEVICE_NOT_CONNECTED);
+	if (Create)
+	{
+		// Recheck after the session file and window layout have been saved.
+		if (TabletAvailability() != ERROR_NOT_FOUND) return ERROR_BUSY;
+		if (!ZakoCommand(Panel)) return ERROR_DEVICE_NOT_CONNECTED;
+		*Created = TRUE;
+	}
 
 	LONG Result = ERROR_NOT_FOUND;
 	int Stable = 0;
@@ -266,14 +279,47 @@ LONG TabletAvailability(void)
 	return FindZako(&Path);
 }
 
-// The caller has already verified a physical TV route and ownership.
+static BOOL ReadIdentity(const DISPLAYCONFIG_PATH_INFO* Path, TABLET_ID* Id)
+{
+	DISPLAYCONFIG_TARGET_DEVICE_NAME Name = {0};
+	Name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+	Name.header.size = sizeof(Name);
+	Name.header.adapterId = Path->targetInfo.adapterId;
+	Name.header.id = Path->targetInfo.id;
+	if (DisplayConfigGetDeviceInfo(&Name.header) != ERROR_SUCCESS || !Name.monitorDevicePath[0]) return FALSE;
+	Id->Adapter = Name.header.adapterId;
+	Id->Target = Name.header.id;
+	return wcscpy_s(Id->Device, _countof(Id->Device), Name.monitorDevicePath) == 0;
+}
+
+BOOL TabletIdentity(TABLET_ID* Id)
+{
+	DISPLAYCONFIG_PATH_INFO Path;
+	return FindZako(&Path) == ERROR_SUCCESS && ReadIdentity(&Path, Id);
+}
+
+static BOOL SamePanel(const TABLET_ID* A, const TABLET_ID* B)
+{
+	return A && B && A->Device[0] && A->Adapter.LowPart == B->Adapter.LowPart &&
+		A->Adapter.HighPart == B->Adapter.HighPart && A->Target == B->Target &&
+		!_wcsnicmp(A->Device, B->Device, _countof(A->Device));
+}
+
+// Only after returning to a physical TV, re-identify the sole panel.
 // Never destroy an active panel. A delayed detach gets retried by the watcher.
-BOOL TabletRelease(void)
+BOOL TabletRelease(const TABLET_ID* Owned)
 {
 	if (DisplayFakeMode() >= 0) return TRUE;
 	DISPLAYCONFIG_PATH_INFO Path;
 	LONG Found = FindZako(&Path);
 	if (Found == ERROR_NOT_FOUND) return TRUE;
+	TABLET_ID Current = {0};
+	if (!Owned || Found == ERROR_BUSY || (Found == ERROR_SUCCESS &&
+		(!ReadIdentity(&Path, &Current) || !SamePanel(Owned, &Current))))
+	{
+		TvLog(L"Stream: panel ownership unverified. Leaving the virtual device attached.");
+		return TRUE;
+	}
 	if (Found != ERROR_SUCCESS || (Path.flags & DISPLAYCONFIG_PATH_ACTIVE)) return FALSE;
 	if (!ZakoCommand(L"DESTROYMONITOR")) return FALSE;
 	for (int i = 0; i < 20; i++)

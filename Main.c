@@ -77,7 +77,8 @@ enum
 	TV_JOB_ON_AFTER_BOOT,   // The PC just booted.
 	TV_JOB_SWITCH_TOGGLE,   // Monitor <-> TV, whichever is not in use now.
 	TV_JOB_SWITCH_TV,
-	TV_JOB_SWITCH_MONITOR
+	TV_JOB_SWITCH_MONITOR,
+	TV_JOB_RECOVER_TV
 };
 typedef struct _TV_JOB
 {
@@ -141,6 +142,7 @@ SLEEP_REPORT gSleepReport;
 // Windows does not count a controller as a person at the PC. So after a wake that it calls
 // unattended, a worker watches for a controller that comes on - most likely the one that
 // woke the PC - and reports it with this message. WParam: which wake it was watching.
+#define RECOVERY_PAD_TIMER 0x5717
 #define WM_APP_CONTROLLER (WM_APP + 4)
 #define CONTROLLER_WATCH_MS 120000  // As long as Windows waits before it sleeps again.
 #define STREAM_SETTLE_MS 20000      // Longer than the streaming host takes to drop a client that is gone.
@@ -292,6 +294,7 @@ int WINAPI wWinMain(_In_ HINSTANCE Instance, _In_opt_ HINSTANCE PrevInstance, _I
 		GameFitSchedule(HWnd, 600);
 		TvPowerNoticeStart();
 		StreamWatchStart();
+		SetTimer(HWnd, RECOVERY_PAD_TIMER, 750, NULL);
 
 		if (!SetTrayIconEnabled(gConfig.TrayIcon))
 		{
@@ -2285,6 +2288,9 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			// A TV worker finished (for example a screen switch): tell the widget.
 			UpdateWidgetState();
 			break;
+		case WM_EMERGENCY_TV:
+			if (!gSwitchBusy) StartTvJob(TV_JOB_RECOVER_TV);
+			break;
 		case WM_APP_CONTROLLER:
 			TvHandleControllerAfterWake((LONG)WParam);
 			break;
@@ -2300,6 +2306,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			break;
 		case WM_LAYOUT_AFTER:
+			SetTimer(Window, RECOVERY_PAD_TIMER, 750, NULL);
 			GameFitSchedule(Window, 750);
 			WaitingForDesk = WParam && MonitorReturnStart(Window, &gConfig.Tv);
 			if (!WaitingForDesk) WindowLayoutMessage(Window, Message, &gConfig.Tv);
@@ -2319,7 +2326,14 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			Result = DefWindowProcW(Window, Message, WParam, LParam);
 			break;
 		case WM_TIMER:
-			if (WParam == GAME_FIT_TIMER)
+			if (WParam == RECOVERY_PAD_TIMER)
+			{
+				KillTimer(Window, RECOVERY_PAD_TIMER);
+				int Target = DisplayCurrentTarget(&gConfig.Tv);
+				if (Target == DISPLAY_TARGET_UNKNOWN) SetTimer(Window, RECOVERY_PAD_TIMER, 2000, NULL);
+				else SteamKeysRecovery(Target == DISPLAY_TARGET_VIRTUAL ? Window : NULL);
+			}
+			else if (WParam == GAME_FIT_TIMER)
 			{
 				if (GameFitTick(Window, &gConfig.Tv, SteamStreamForeground(TRUE))) UpdateWidgetState();
 			}
@@ -2335,6 +2349,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			else Result = DefWindowProcW(Window, Message, WParam, LParam);
 			break;
 		case WM_DISPLAYCHANGE:
+			SetTimer(Window, RECOVERY_PAD_TIMER, 750, NULL);
 			GameFitSchedule(Window, 750);
 			WindowLayoutMessage(Window, Message, &gConfig.Tv);
 			// The set of screens changed, so the widget's "Switch to ..." label may be stale.
@@ -2565,6 +2580,7 @@ static DWORD WINAPI TvJobThread(LPVOID Parameter)
 				TvTurnOn(&Job->Tv, 45000, Job->Kind == TV_JOB_ON_AFTER_BOOT ? L"PC start" : L"PC wake", TRUE);
 			}
 			break;
+		case TV_JOB_RECOVER_TV:
 		case TV_JOB_SWITCH_TOGGLE:
 		case TV_JOB_SWITCH_TV:
 		case TV_JOB_SWITCH_MONITOR:
@@ -2574,7 +2590,11 @@ static DWORD WINAPI TvJobThread(LPVOID Parameter)
 				break;
 			}
 			PostMessageW(gMainWindow, WM_APP_TV_STATE, 0, 0);
-			DisplaySwitchMode(&Job->Tv,
+			if (Job->Kind == TV_JOB_RECOVER_TV)
+			{
+				if (!StreamEmergencyTv(&Job->Tv)) TvLog(L"Emergency TV recovery did not complete.");
+			}
+			else DisplaySwitchMode(&Job->Tv,
 				Job->Kind == TV_JOB_SWITCH_TV ? DISPLAY_TARGET_TV :
 				Job->Kind == TV_JOB_SWITCH_MONITOR ? DISPLAY_TARGET_MONITOR : DISPLAY_TARGET_TOGGLE);
 			InterlockedExchange(&gSwitchBusy, 0);
@@ -2989,6 +3009,7 @@ void TvHandleResume(BOOL ByUser)
 	if (gSleepHandled)
 	{
 		StreamResume();
+		SetTimer(gMainWindow, RECOVERY_PAD_TIMER, 750, NULL);
 		SteamPictureSuspend(FALSE);
 	}
 	gSleepHandled = FALSE;
@@ -3059,7 +3080,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 	{
 		CMD_TV_ON, CMD_TV_OFF, CMD_TV_INPUT, CMD_VOLUME_UP, CMD_VOLUME_DOWN, CMD_MUTE,
 		CMD_SWITCH, CMD_SWITCH_TV, CMD_SWITCH_MONITOR, CMD_DISPLAY_CHECK, CMD_GAMEBAR_CHECK, CMD_WINDOWS_CHECK, CMD_STEAM_CHECK, CMD_STEAM_FIT,
-		CMD_STREAM_START, CMD_TABLET_START, CMD_TABLET_END, CMD_STREAM_END, CMD_STREAM_DESKTOP, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
+		CMD_STREAM_START, CMD_TABLET_START, CMD_TABLET_END, CMD_RECOVER_TV, CMD_STREAM_END, CMD_STREAM_DESKTOP, CMD_STREAM_RECHECK, CMD_STREAM_CHECK, CMD_CURSOR_CHECK, CMD_SLEEP_CHECK, CMD_IMPORT,
 		CMD_FRAMEGEN_CHECK, CMD_FRAMEGEN_TRAY, CMD_FRAMEGEN_TOGGLE, CMD_FRAMEGEN_TARGET, CMD_FRAMEGEN_TARGET_ELEVATED,
 		CMD_BT_WAKE_STATUS, CMD_BT_WAKE_ENABLE, CMD_BT_WAKE_DISABLE,
 	};
@@ -3081,6 +3102,7 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 		{ L"--stream-start", CMD_STREAM_START },
 		{ L"--stream-tablet-start", CMD_TABLET_START },
 		{ L"--stream-tablet-end", CMD_TABLET_END },
+		{ L"--recover-tv", CMD_RECOVER_TV },
 		{ L"--stream-desktop", CMD_STREAM_DESKTOP },
 		{ L"--stream-end", CMD_STREAM_END },
 		{ L"--stream-recheck", CMD_STREAM_RECHECK },
@@ -3225,6 +3247,9 @@ BOOL RunOneShotCommand(const wchar_t* CmdLine, int* ExitCode)
 			break;
 		case CMD_TABLET_END:
 			*ExitCode = StreamTabletEnd(Tv);
+			break;
+		case CMD_RECOVER_TV:
+			*ExitCode = StreamEmergencyTv(Tv) ? 0 : 1;
 			break;
 		case CMD_STREAM_DESKTOP:
 			*ExitCode = StreamDesktop();

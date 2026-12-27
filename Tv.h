@@ -92,6 +92,8 @@ void TvStreamClear(void);
 int TvStreamHostState(USHORT* FirstPort);
 // Query and wait on the configured portable host in the current user session.
 HANDLE TvOpenStreamHost(const wchar_t* Exe);
+// Only bind a new session when a single Sunshine host can be identified.
+BOOL TvStreamHostIdentity(DWORD* Pid, FILETIME* Created);
 void TvStreamDescribe(wchar_t* Text, size_t TextCount);
 
 
