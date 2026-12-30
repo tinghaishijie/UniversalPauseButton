@@ -4,12 +4,14 @@
 #include <Windows.h>
 static ULONGLONG Clock;
 static int Switches, Published, Scenario;
+static LPARAM Status;
 static BOOL Streaming;
 static void Delay(DWORD Ms) { Clock += Ms; }
 static ULONGLONG Millis(void) { return Clock; }
 static BOOL Publish(HWND Receiver, UINT Message, WPARAM Ticket, LPARAM Param)
 {
-	(void)Receiver; (void)Message; (void)Ticket; (void)Param;
+	(void)Receiver; (void)Message; (void)Ticket;
+	Status = Param;
 	Published++;
 	return TRUE;
 }
@@ -29,7 +31,7 @@ void TvLog(const wchar_t* Format, ...) { (void)Format; }
 int DisplayCurrentTarget(const TV_CONFIG* Tv)
 {
 	(void)Tv;
-	if (Clock < 2500 || (Scenario == 0 && Switches > 0)) return DISPLAY_TARGET_MONITOR;
+	if (Clock < 2500 || Scenario == 3 || (Scenario == 0 && Switches > 0)) return DISPLAY_TARGET_MONITOR;
 	return DISPLAY_TARGET_TV;
 }
 BOOL DisplayTargetConnected(const TV_CONFIG* Tv, BOOL WantTv)
@@ -46,7 +48,7 @@ LONG DisplaySwitch(const TV_CONFIG* Tv, BOOL ToTv, BOOL Validate)
 	return Scenario == 1 ? ERROR_NOT_FOUND : ERROR_SUCCESS;
 }
 
-static void ExerciseWorker(int Mode, BOOL CancelForStream, int Expected)
+static void ExerciseWorker(int Mode, BOOL CancelForStream, int Expected, LPARAM ExpectedStatus)
 {
 	Clock = 0;
 	Scenario = Mode;
@@ -57,6 +59,7 @@ static void ExerciseWorker(int Mode, BOOL CancelForStream, int Expected)
 	Job->Ticket = Generation;
 	WatchMonitor(Job);
 	assert(Published == 1 && Switches == Expected);
+	assert(Status == ExpectedStatus);
 	assert(Clock <= RETURN_TIMEOUT_MS + 350);
 }
 
@@ -104,10 +107,11 @@ int main(void)
 	assert(MonitorReturnFinished(0));
 	MonitorReturnCancel();
 	assert(!MonitorReturnFinished(0) && MonitorReturnFinished(1));
-	ExerciseWorker(0, FALSE, 1); // Windows stayed on the TV after reconnection.
-	ExerciseWorker(1, FALSE, 3); // Windows refused all switch requests.
-	ExerciseWorker(2, FALSE, 0); // Cable never returned.
-	ExerciseWorker(0, TRUE, 0);  // A new client took over.
+	ExerciseWorker(0, FALSE, 1, DESK_STABLE | DESK_RECHECK_RATE); // Reconnected after a dropout.
+	ExerciseWorker(1, FALSE, 3, 0); // Windows refused all switch requests.
+	ExerciseWorker(2, FALSE, 0, 0); // Cable never returned.
+	ExerciseWorker(0, TRUE, 0, 0);  // A new client took over.
+	ExerciseWorker(3, FALSE, 0, DESK_STABLE); // Stable throughout, no frame rate recheck needed.
 	puts("PASS: full worker replay, stable return, two dropouts, delayed reconnect, cooldown, timeout, retry limit, cancel and stale ticket");
 	return 0;
 }
