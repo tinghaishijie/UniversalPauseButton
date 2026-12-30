@@ -2327,8 +2327,8 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			if (WaitingForDesk && MonitorReturnFinished(WParam))
 			{
 				WaitingForDesk = FALSE;
-				WindowLayoutMessage(Window, WM_LAYOUT_AFTER, &gConfig.Tv);
-				if (LParam) FrameGenFollowScreen(&gConfig.Tv);
+				WindowLayoutMessage(Window, (LParam & DESK_STABLE) ? WM_DESK_SETTLED : WM_LAYOUT_AFTER, &gConfig.Tv);
+				if (LParam & DESK_RECHECK_RATE) FrameGenFollowScreen(&gConfig.Tv);
 				UpdateWidgetState();
 			}
 			break;
@@ -2349,7 +2349,7 @@ LRESULT CALLBACK SysTrayCallback(_In_ HWND Window, _In_ UINT Message, _In_ WPARA
 			{
 				if (GameFitTick(Window, &gConfig.Tv, SteamStreamForeground(TRUE))) UpdateWidgetState();
 			}
-			else if (WParam == GAMEBAR_LAYOUT_TIMER || WParam == LAYOUT_WAKE_TIMER)
+			else if (WParam == GAMEBAR_LAYOUT_TIMER || WParam == LAYOUT_WAKE_TIMER || WParam == LAYOUT_STEAM_TIMER)
 				WindowLayoutMessage(Window, (UINT)WParam, &gConfig.Tv);
 			else if (Message == WM_TIMER && WParam == LAYOUT_FOCUS_TIMER)
 			{

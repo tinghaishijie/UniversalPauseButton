@@ -10,6 +10,7 @@
 #define LAYOUT_FOCUS_TIMER 0x5713
 #define GAMEBAR_LAYOUT_TIMER 0x5714
 #define LAYOUT_WAKE_TIMER 0x5715
+#define LAYOUT_STEAM_TIMER 0x5718
 
 void WindowLayoutBefore(void);
 void WindowLayoutAfter(BOOL ReturningToMonitor);

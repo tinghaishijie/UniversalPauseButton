@@ -82,7 +82,7 @@ static DWORD WINAPI WatchMonitor(void* Parameter)
 	MONITOR_JOB* Job = Parameter;
 	RETURN_STATE State = { 0 };
 	State.Start = GetTickCount64();
-	BOOL RecheckRate = FALSE;
+	LPARAM Status = 0;
 	for (;;)
 	{
 		Sleep(350);
@@ -97,7 +97,7 @@ static DWORD WINAPI WatchMonitor(void* Parameter)
 				GetTickCount64() - State.Start, Target, Connected);
 		if (Next == STABLE || Next == GIVE_UP)
 		{
-			RecheckRate = State.Lost && Next == STABLE;
+			if (Next == STABLE) Status = DESK_STABLE | (State.Lost ? DESK_RECHECK_RATE : 0);
 			TvLog(L"Monitor return: %s after %llu ms, %u retries.",
 				Next == STABLE ? L"desk stable" : L"desk unavailable", GetTickCount64() - State.Start, State.Attempts);
 			break;
@@ -110,7 +110,7 @@ static DWORD WINAPI WatchMonitor(void* Parameter)
 		TvLog(L"Monitor return: desk reconnected, reapplied monitor output (attempt %u, result %ld).",
 			State.Attempts, Result);
 	}
-	PostMessageW(Job->Receiver, WM_DESK_SETTLED, (WPARAM)Job->Ticket, RecheckRate);
+	PostMessageW(Job->Receiver, WM_DESK_SETTLED, (WPARAM)Job->Ticket, Status);
 	free(Job);
 	return 0;
 }

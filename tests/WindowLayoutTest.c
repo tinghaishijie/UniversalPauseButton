@@ -5,6 +5,20 @@
 #include <assert.h>
 #include <stdio.h>
 static int Passes;
+static HWND FakeSteam;
+static HWND Front;
+static int Commands;
+static BOOL WINAPI RecordCommand(HWND Window, UINT Message, WPARAM Command, LPARAM Param)
+{
+	assert(Window == FakeSteam && Message == WM_SYSCOMMAND && !Param);
+	assert(Commands < 2 && Command == (Commands ? SC_MAXIMIZE : SC_RESTORE));
+	Commands++;
+	return TRUE;
+}
+static HWND WINAPI FindTestWindow(LPCWSTR Class, LPCWSTR Title)
+{
+	return(!wcscmp(Class, L"SDL_app") && !wcscmp(Title, L"Steam") ? FakeSteam : NULL);
+}
 static BOOL WINAPI EmptyDesktop(WNDENUMPROC Callback, LPARAM Arg)
 {
 	(void)Callback; (void)Arg;
@@ -12,9 +26,20 @@ static BOOL WINAPI EmptyDesktop(WNDENUMPROC Callback, LPARAM Arg)
 	return TRUE;
 }
 #define EnumWindows EmptyDesktop
+#define FindWindowW FindTestWindow
+#define GetForegroundWindow() Front
+#define IsZoomed(Window) ((Window) == FakeSteam)
+#define PostMessageW RecordCommand
 #include "../WindowLayout.c"
+#undef PostMessageW
+#undef IsZoomed
+#undef GetForegroundWindow
+#undef FindWindowW
 #undef EnumWindows
 static int Screen;
+static BOOL Streaming;
+BOOL StreamPending(void) { return Streaming; }
+BOOL TvStreamHookIsSet(void) { return FALSE; }
 BOOL XboxModeQuery(void) { return FALSE; }
 int DisplayFakeMode(void) { return -1; }
 int DisplayCurrentTarget(const TV_CONFIG* Tv) { (void)Tv; return Screen; }
@@ -170,13 +195,23 @@ int main(void)
 	assert(Excluded(L"GameBar.exe", L"app") && Excluded(L"LosslessScaling.exe", L"app"));
 	assert(Excluded(L"explorer.exe", L"Shell_TrayWnd") && !Excluded(L"explorer.exe", L"CabinetWClass"));
 	assert(Excluded(L"SteamWebHelper.exe", L"SDL_app"));
+	assert(SteamDesktop(L"SteamWebHelper.exe", L"SDL_app", L"Steam"));
+	assert(!SteamDesktop(L"SteamWebHelper.exe", L"SDL_app", L"Steam Big Picture Mode"));
+	assert(!SteamDesktop(L"SteamWebHelper.exe", L"SDL_app", L"Steam 大屏幕模式"));
+	assert(!SteamDesktop(L"SteamWebHelper.exe", L"Chrome_WidgetWin_1", L"Steam"));
+	assert(!SteamDesktop(L"Game.exe", L"SDL_app", L"Steam"));
+	wcscpy_s(Options.Exclude, MAX_EXCLUSIONS, L"STEAM.exe");
+	assert(!SteamDesktop(L"steamwebhelper.exe", L"SDL_app", L"Steam"));
+	wcscpy_s(Options.Exclude, MAX_EXCLUSIONS, L"SteamWebHelper.exe");
+	assert(!SteamDesktop(L"steamwebhelper.exe", L"SDL_app", L"Steam"));
+	Options.Exclude[0] = 0;
 	assert(!NameInList(L" \r\n ; , ", L"Test.exe"));
 
 	HWND Before = GetForegroundWindow();
 	HWND W = CreateWindowExW(0,L"STATIC",L"",WS_OVERLAPPEDWINDOW,30,30,500,400,
 		NULL,NULL,GetModuleHandleW(NULL),NULL);
 	assert(W && !IsWindowVisible(W));
-	assert(!VisibleApp(W,&Now,FALSE));
+	assert(!VisibleApp(W,&Now,VISIBLE_APP));
 	Now.Window = W;
 	assert(GetWindowRect(W,&Now.Frame));
 	Now.Visible = Now.Frame;
@@ -220,6 +255,7 @@ int main(void)
 	assert(Wake.Armed && !Wake.Changed);
 	// An obsolete timer cannot apply a stale layout during rapid switches.
 	TV_CONFIG Config = { 0 };
+	FakeSteam = W;
 	Screen = DISPLAY_TARGET_TV;
 	WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
 	assert(From == 1 && Preparing && Passes == 1 && !Wake.Armed);
@@ -228,6 +264,7 @@ int main(void)
 	Screen = DISPLAY_TARGET_MONITOR;
 	WindowLayoutMessage(W, WM_DISPLAYCHANGE, &Config);
 	WindowLayoutMessage(W, WM_LAYOUT_AFTER, &Config);
+	assert(!Steam.Window); // cancelled or unavailable, no stable notification
 	WindowLayoutMessage(W, WM_TIMER, &Config);
 	assert(!Preparing && !Round && Passes == 1);
 	WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
@@ -244,7 +281,34 @@ int main(void)
 	WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
 	WindowLayoutMessage(W, WM_DISPLAYCHANGE, &Config);
 	assert(!Due && Passes == 5);
+	Options.Enabled = TRUE;
+	Now.Window = W;
+	Now.Kind = MAXIMIZED;
+	assert(!ReflowSteam(&Now)); // background
+	Front = FakeSteam;
+	Now.Kind = NORMAL;
+	assert(!ReflowSteam(&Now));
+	Now.Kind = MAXIMIZED;
+	assert(ReflowSteam(&Now) && Commands == 2);
+	Front = NULL;
+	for (int i = 0; i < 3; i++)
+	{
+		Screen = DISPLAY_TARGET_TV;
+		WindowLayoutMessage(W, WM_LAYOUT_BEFORE, &Config);
+		assert(!Steam.Window);
+		Screen = DISPLAY_TARGET_MONITOR;
+		WindowLayoutMessage(W, WM_DESK_SETTLED, &Config);
+		assert(Steam.Window == W && !Preparing);
+		Streaming = i == 1;
+		WindowLayoutMessage(W, LAYOUT_STEAM_TIMER, &Config);
+		assert(!IsWindowVisible(W));
+		if (Streaming) assert(!Steam.Window);
+		else assert(Steam.Window == W); // hidden, wait for foreground
+	}
+	WindowLayoutPower(W, FALSE);
+	assert(!Steam.Window);
+	assert(Commands == 2);
 	DestroyWindow(W);
-	printf("PASS: %d rectangle cases, exclusions, window identity, inactive placement, rapid switches, idle, Game Bar, Edge wake timing and size restoration\n", Cases);
+	printf("PASS: %d rectangle cases, exclusions, window identity, inactive placement, rapid switches, idle, Game Bar, Edge wake and Steam desktop reflow\n", Cases);
 	return 0;
 }

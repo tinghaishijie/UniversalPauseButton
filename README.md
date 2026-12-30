@@ -154,6 +154,10 @@ A monitor waking from standby can briefly disappear from Windows. After a switch
 
 `CouchSwitch.exe --windows-check` writes read-only counts to the log. The settings are `WindowAutoFit` and `WindowFitBorderless` (DWORD) and `WindowFitExclude` (string).
 
+### Steam after returning to the monitor
+
+When the TV and monitor use different scale settings, the Steam Store can leave black space on the right and bottom. With automatic window adjustment enabled, CouchSwitch waits for the monitor to stabilize, then asks the maximized Steam desktop window to restore and maximize once. If Steam is in the background, this waits until you bring that same window forward. You may see it briefly change size. To skip this step, add `steamwebhelper.exe` or `steam.exe` to the Windows exclusion list.
+
 ### Edge after waking the PC
 
 With automatic adjustment enabled, if Windows reports a display change near wake, CouchSwitch checks the first eligible maximized Edge window in the foreground within two minutes. It waits for the output to settle, requests a fresh layout once and checks the resulting bounds. If the window already fits, the refresh briefly changes the height by two physical pixels and restores it. This does not change page zoom or send keyboard input. The rule skips minimized, F11 and excluded windows. Add `msedge.exe` to the Windows exclusion list to opt out for Edge.
@@ -404,6 +408,10 @@ CouchSwitch 源自 Ryan Ries 的 [Universal Pause Button](https://github.com/rya
 - 跳过最小化窗口、系统界面、置顶或透明浮层、Game Bar、小黄鸭和系统识别出的独占全屏窗口。部分游戏会自行管理窗口尺寸或拒绝调整，可单独排除或关闭无边框适配。
 
 `CouchSwitch.exe --windows-check` 可只读检查并在日志中查看统计。注册表设置为 `WindowAutoFit`、`WindowFitBorderless`（DWORD）和 `WindowFitExclude`（字符串）。
+
+### 从电视切回显示器时刷新 Steam
+
+电视和显示器的缩放比例不同时，Steam 商店右侧和底部可能出现黑边。开启窗口自适应后，CouchSwitch 会等显示器稳定，再将已最大化的 Steam 桌面主窗口还原并重新最大化一次。窗口可能会短暂变小。如果 Steam 在后台，程序会等你把同一个窗口切到前台再执行。在窗口排除名单中加入 `steamwebhelper.exe` 或 `steam.exe` 即可跳过此操作。
 
 ### Edge 睡眠唤醒适配
 

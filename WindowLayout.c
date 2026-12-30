@@ -9,7 +9,9 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include "Display.h"
+#include "MonitorReturn.h"
 #include "Settings.h"
+#include "Stream.h"
 #include "WindowLayout.h"
 
 #pragma comment(lib, "dwmapi.lib")
@@ -156,7 +158,22 @@ static KIND ClassifyBounds(const ITEM* Item, LONG Style, BOOL Dialog, BOOL Zoome
 	return NORMAL;
 }
 
-static BOOL VisibleApp(HWND Window, ITEM* Item, BOOL IncludeCloaked)
+// Steam stays out of ordinary layout history. Only the desktop client
+// has this combination of process, class and exact (non-Big Picture) title.
+static BOOL SteamExcluded(void)
+{
+	return(NameInList(Options.Exclude, L"steamwebhelper.exe") || NameInList(Options.Exclude, L"steam.exe"));
+}
+
+static BOOL SteamDesktop(const wchar_t* Base, const wchar_t* Class, const wchar_t* Title)
+{
+	return(!_wcsicmp(Base, L"steamwebhelper.exe") && !wcscmp(Class, L"SDL_app") &&
+		!wcscmp(Title, L"Steam") && !SteamExcluded());
+}
+
+typedef enum { VISIBLE_APP, INCLUDE_CLOAKED, STEAM_DESKTOP } APP_FILTER;
+
+static BOOL VisibleApp(HWND Window, ITEM* Item, APP_FILTER Filter)
 {
 	if (!IsWindowVisible(Window) || IsIconic(Window) || IsHungAppWindow(Window) ||
 		Window == GetDesktopWindow() || Window == GetShellWindow()) return(FALSE);
@@ -168,7 +185,7 @@ static BOOL VisibleApp(HWND Window, ITEM* Item, BOOL IncludeCloaked)
 	// Xbox Mode cloaks other apps. Record their geometry, but never move
 	// them until they are actually visible on the new screen.
 	if (SUCCEEDED(DwmGetWindowAttribute(Window, DWMWA_CLOAKED, &Cloaked, sizeof(Cloaked))) && Cloaked &&
-		!(IncludeCloaked && Cloaked == DWM_CLOAKED_SHELL)) return(FALSE);
+		!(Filter == INCLUDE_CLOAKED && Cloaked == DWM_CLOAKED_SHELL)) return(FALSE);
 	wchar_t Class[128];
 	if (!GetClassNameW(Window, Class, _countof(Class))) return(FALSE);
 	BOOL Dialog = !wcscmp(Class, L"#32770") || (Ex & WS_EX_DLGMODALFRAME);
@@ -190,7 +207,13 @@ static BOOL VisibleApp(HWND Window, ITEM* Item, BOOL IncludeCloaked)
 	if (!Known) return(FALSE);
 	const wchar_t* Base = wcsrchr(Path, L'\\');
 	Base = Base ? Base + 1 : Path;
-	if (Excluded(Base, Class)) return(FALSE);
+	if (Filter == STEAM_DESKTOP)
+	{
+		wchar_t Title[32];
+		if (!GetWindowTextW(Window, Title, _countof(Title)) || !SteamDesktop(Base, Class, Title))
+			return(FALSE);
+	}
+	else if (Excluded(Base, Class)) return(FALSE);
 	// F11, video and picture-in-picture windows must retain their own mode.
 	Item->Edge = !_wcsicmp(Base, L"msedge.exe") && !wcscmp(Class, L"Chrome_WidgetWin_1") &&
 		(Style & WS_CAPTION) == WS_CAPTION && !(Style & WS_POPUP);
@@ -281,7 +304,8 @@ static BOOL CALLBACK Scan(HWND Window, LPARAM Param)
 {
 	PASS* Pass = (PASS*)Param;
 	ITEM Now = { 0 };
-	if ((Pass->Exclusive && Window == GetForegroundWindow()) || !VisibleApp(Window, &Now, Pass->IncludeCloaked))
+	if ((Pass->Exclusive && Window == GetForegroundWindow()) ||
+		!VisibleApp(Window, &Now, Pass->IncludeCloaked ? INCLUDE_CLOAKED : VISIBLE_APP))
 	{
 		Pass->Excluded++;
 		return(TRUE);
@@ -364,6 +388,12 @@ static struct
 	ITEM Verify;
 } Wake;
 
+static struct
+{
+	HWND Window;
+	DWORD Pid;
+} Steam;
+
 static BOOL WakeEligible(ULONGLONG Now)
 {
 	return(Wake.Armed && Wake.Changed && Now - Wake.Resumed <= WAKE_EDGE_LIMIT &&
@@ -380,6 +410,8 @@ static BOOL EdgeCandidate(const ITEM* Item, BOOL Zoomed)
 void WindowLayoutPower(HWND Receiver, BOOL Resume)
 {
 	if (TestMode()) return;
+	KillTimer(Receiver, LAYOUT_STEAM_TIMER);
+	ZeroMemory(&Steam, sizeof(Steam));
 	KillTimer(Receiver, LAYOUT_WAKE_TIMER);
 	if (!Resume || !Options.Enabled || Preparing)
 	{
@@ -457,11 +489,51 @@ static void CheckEdgeAfterWake(HWND Receiver)
 	if (Old) SetThreadDpiAwarenessContext(Old);
 }
 
+// Steam can retain the TV viewport even when the SDL frame already fits.
+// Directly resizing this maximized window can introduce an extra resize
+// border. Use Steam's own restore/maximize handling, only while in front.
+static BOOL ReflowSteam(const ITEM* Item)
+{
+	HWND Window = Item->Window;
+	if (Item->Kind != MAXIMIZED || !Item->Resizable || !IsZoomed(Window) || IsIconic(Window) ||
+		Window != GetForegroundWindow()) return(FALSE);
+	// Queue both commands together on Steam's UI thread. No input or focus handoff.
+	return(PostMessageW(Window, WM_SYSCOMMAND, SC_RESTORE, 0) &&
+		PostMessageW(Window, WM_SYSCOMMAND, SC_MAXIMIZE, 0));
+}
+
+static void CheckSteamAfterReturn(HWND Receiver, const TV_CONFIG* Tv)
+{
+	KillTimer(Receiver, LAYOUT_STEAM_TIMER);
+	HWND Window = Steam.Window;
+	if (!Window) return;
+	DWORD Pid = 0;
+	if (!Options.Enabled || Preparing || !GetWindowThreadProcessId(Window, &Pid) ||
+		Pid != Steam.Pid || DisplayCurrentTarget(Tv) != DISPLAY_TARGET_MONITOR ||
+		XboxModeQuery() || StreamPending() || TvStreamHookIsSet())
+	{
+		Steam.Window = NULL;
+		return;
+	}
+	// A quick Alt+Tab may have put Steam back in the background. Wait
+	// for the same window's next foreground event, without polling.
+	if (Window != GetForegroundWindow()) return;
+	Steam.Window = NULL;
+	QUERY_USER_NOTIFICATION_STATE State;
+	if (FAILED(SHQueryUserNotificationState(&State)) || State == QUNS_RUNNING_D3D_FULL_SCREEN) return;
+	ITEM Item = { 0 };
+	if (VisibleApp(Window, &Item, STEAM_DESKTOP) && Item.Pid == Pid && ReflowSteam(&Item))
+		TvLog(L"Steam desktop: requested layout after monitor return (PID %lu, DPI %u).",
+			Pid, GetDpiForWindow(Window));
+}
+
 // Use the resident foreground callback. Only revisit a known window that
 // was not seen in any settled pass, once, when the shell uncloaks it.
 void WindowLayoutForeground(HWND Receiver, HWND Window)
 {
 	if (!Window || !Options.Enabled || Preparing) return;
+	if (Receiver && Window == Steam.Window)
+		SetTimer(Receiver, LAYOUT_STEAM_TIMER, 350, NULL);
 	if (Receiver && Wake.Armed)
 	{
 		ULONGLONG Now = GetTickCount64();
@@ -511,6 +583,22 @@ static void Schedule(HWND Receiver, UINT Delay)
 void WindowLayoutMessage(HWND Receiver, UINT Message, const TV_CONFIG* Tv)
 {
 	if (TestMode()) return;
+	if (Message == LAYOUT_STEAM_TIMER)
+	{
+		CheckSteamAfterReturn(Receiver, Tv);
+		return;
+	}
+	if (Message == WM_DESK_SETTLED)
+	{
+		if (Options.Enabled && Preparing && From == DISPLAY_TARGET_TV && !SteamExcluded())
+		{
+			Steam.Window = FindWindowW(L"SDL_app", L"Steam");
+			if (Steam.Window && GetWindowThreadProcessId(Steam.Window, &Steam.Pid) &&
+				Steam.Window == GetForegroundWindow())
+				SetTimer(Receiver, LAYOUT_STEAM_TIMER, 350, NULL);
+		}
+		Message = WM_LAYOUT_AFTER;
+	}
 	if (Message == LAYOUT_WAKE_TIMER)
 	{
 		CheckEdgeAfterWake(Receiver);
@@ -533,7 +621,7 @@ void WindowLayoutMessage(HWND Receiver, UINT Message, const TV_CONFIG* Tv)
 	if (Message == WM_LAYOUT_BEFORE)
 	{
 		int Slot = ScreenSlot(Tv);
-		if (Slot < 0) return;
+		if (Slot < 0) { From = -1; return; }
 		PASS Pass = { 0 };
 		DeferredFrom = DeferredTo = -1;
 		ZeroMemory(Checked, sizeof(Checked));
