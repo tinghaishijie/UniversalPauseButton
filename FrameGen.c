@@ -34,7 +34,6 @@
 #include <TlHelp32.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <dwmapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,8 +41,6 @@
 #include "Tv.h"
 #include "Display.h"
 #include "Stream.h"
-
-#pragma comment(lib, "dwmapi.lib")
 
 #define LS_PROCESS_NAME    L"LosslessScaling.exe"
 #define LS_SETTINGS_FOLDER L"Lossless Scaling"
@@ -62,7 +59,7 @@
 #define LS_WINDOW_TITLE      L"Lossless Scaling"              // ...and its title.
 #define LS_EXIT_WAIT_MS        5000   // How long an ended Lossless Scaling may take to be gone.
 #define LS_WINDOW_WAIT_MS     20000   // How long a started one may take to make its window.
-#define LS_WATCH_MS            6000   // How long after that Xbox Mode may still put the window on screen.
+#define LS_WATCH_MS            6000   // Watch for the panel to reappear after a restart on any display.
 #define LS_UNSEEN_HIDE_MS       300
 #define LS_MAX_HIDES              5
 #define LS_HIDE_WAIT_MS         500   // Let the other UI thread handle an asynchronous request.
@@ -867,19 +864,6 @@ static BOOL LsNeedsAdmin(DWORD Pid)
 	return(Level.TokenIsElevated != 0);
 }
 
-// TRUE while the taskbar is on screen: on the desktop it is, in Xbox Mode it is not.
-static BOOL TaskbarShown(void)
-{
-	HWND Taskbar = FindWindowW(L"Shell_TrayWnd", NULL);
-	if (Taskbar == NULL || !IsWindowVisible(Taskbar))
-	{
-		return(FALSE);
-	}
-	int Cloaked = 0;
-	DwmGetWindowAttribute(Taskbar, DWMWA_CLOAKED, &Cloaked, sizeof(Cloaked));
-	return(Cloaked == 0);
-}
-
 // Only the one-shot restart helper runs this watch. Out-of-context callbacks
 // run on this thread when it pumps messages, including when LS elevates itself.
 static BOOL gLsWindowChanged;
@@ -922,14 +906,14 @@ static void WaitForLsWindow(DWORD Timeout)
 
 // Only affect the WPF control panel. The rendering overlay is a different
 // class and is never minimized or closed. Recheck ownership before each try.
-static BOOL HideLsPanel(HWND Window)
+static BOOL HideLsPanel(HWND Window, BOOL XboxOnly)
 {
 	ULONGLONG Deadline = GetTickCount64() + LS_HIDE_WAIT_MS;
 	int Request = 0;
 	do
 	{
 		if (!IsWindowVisible(Window) || IsIconic(Window)) return(TRUE);
-		if (LsMainWindow() != Window || (!XboxModeQuery() && TaskbarShown())) return(FALSE);
+		if (LsMainWindow() != Window || (XboxOnly && !XboxModeQuery())) return(FALSE);
 		if (Request == 0) ShowWindowAsync(Window, SW_HIDE);
 		else if (Request == 3)
 			SetWindowPos(Window, NULL, 0, 0, 0, 0, SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW |
@@ -953,38 +937,40 @@ BOOL FrameGenTray(void)
 	GetWindowThreadProcessId(Window, &Pid);
 	if (LsNeedsAdmin(Pid))
 		return(RunFrameGenElevated(L"--framegen-tray") == 0);
-	BOOL Ok = HideLsPanel(Window);
+	BOOL Ok = HideLsPanel(Window, TRUE);
 	TvLog(L"Lossless Scaling: panel %s in Xbox Mode.", Ok ? L"put away" : L"still visible");
 	return(Ok);
 }
 
-// Observe the full startup interval. In Xbox Mode an initial show, an
-// app-initiated hide and a second, maximized show can arrive in a burst.
+// Only called after our own minimized restart. The desktop taskbar may
+// already be visible while LS is still starting or relaunching as admin.
 static void KeepInTray(wchar_t* Report, size_t ReportCount)
 {
 	Report[0] = 0;
-	if (!XboxModeQuery() && TaskbarShown()) return;
 	HWINEVENTHOOK Hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, NULL,
 		LsWindowEvent, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 	ULONGLONG Deadline = GetTickCount64() + LS_WINDOW_WAIT_MS;
 	HWND Window = NULL;
-	while (!Window && GetTickCount64() < Deadline)
-	{
-		Window = LsMainWindow();
-		if (!Window) WaitForLsWindow(Hook ? 100 : 30);
-	}
 	int Shows = 0, Hides = 0, Failed = 0;
-	BOOL SeenHidden = FALSE, WasVisible = FALSE;
+	BOOL Started = FALSE, SeenHidden = FALSE, WasVisible = FALSE;
 	ULONGLONG VisibleSince = 0, NextTry = 0;
-	Deadline = GetTickCount64() + LS_WATCH_MS;
-	while (Window && GetTickCount64() < Deadline)
+	while (GetTickCount64() < Deadline)
 	{
 		ULONGLONG Now = GetTickCount64();
-		if (!IsWindow(Window))
+		if (!Window || !IsWindow(Window))
 		{
-			// An LS self-relaunch may replace the first window.
 			Window = LsMainWindow();
-			if (!Window) break;
+			if (!Window)
+			{
+				WaitForLsWindow(Hook ? 100 : 30);
+				continue;
+			}
+			// A self-relaunch may replace the panel. Keep the original deadline.
+			if (!Started)
+			{
+				Started = TRUE;
+				Deadline = Now + LS_WATCH_MS;
+			}
 			WasVisible = FALSE;
 		}
 		if (!IsWindowVisible(Window) || IsIconic(Window))
@@ -1002,8 +988,7 @@ static void KeepInTray(wchar_t* Report, size_t ReportCount)
 			}
 			if (Now >= NextTry && (SeenHidden || IsZoomed(Window) || Now - VisibleSince >= LS_UNSEEN_HIDE_MS))
 			{
-				if (!XboxModeQuery() && TaskbarShown()) break;
-				if (HideLsPanel(Window))
+				if (HideLsPanel(Window, FALSE))
 				{
 					WasVisible = FALSE;
 					SeenHidden = TRUE;
@@ -1020,7 +1005,7 @@ static void KeepInTray(wchar_t* Report, size_t ReportCount)
 	}
 	if (Hook) UnhookWinEvent(Hook);
 	HWND Final = LsMainWindow();
-	swprintf_s(Report, ReportCount, L" Xbox Mode LS panel: %d shows, %d put away, %d failed attempts, final state %s (helper %s).",
+	swprintf_s(Report, ReportCount, L" LS panel: %d shows, %d put away, %d failed attempts, final state %s (helper %s).",
 		Shows, Hides, Failed, !Final ? L"absent" : !IsWindowVisible(Final) ? L"hidden" :
 		IsIconic(Final) ? L"minimized" : L"visible", IsUserAnAdmin() ? L"elevated" : L"standard");
 }
@@ -1216,7 +1201,7 @@ static int SetTargetAt(const wchar_t* Path, DWORD Target, int Hdr, BOOL Elevated
 		DWORD Pid = FindProcess(LS_PROCESS_NAME);
 		// Access to terminate a process does not guarantee permission to
 		// hide its window. Start the restart AND watcher at LS's level.
-		if (!Elevated && XboxModeQuery() && LsNeedsAdmin(Pid))
+		if (!Elevated && LsNeedsAdmin(Pid))
 		{
 			free(NewText);
 			return(RestartWithTargetElevated(Path, Target, Hdr));
@@ -1314,7 +1299,7 @@ void FrameGenFollowScreen(const TV_CONFIG* Tv)
 	if ((!Tv->LsTargetFollowsScreen && !Tv->LsHdrFollowsScreen) || !SettingsPath(Path, _countof(Path)) ||
 		GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES) return;
 
-	// The rest takes seconds (a restart, and in Xbox Mode a watch over its window), so it
+	// The rest takes seconds (a restart and a watch over its window), so it
 	// is left to a copy of this program that nobody waits for.
 	wchar_t ExePath[MAX_PATH];
 	wchar_t CommandLine[MAX_PATH + 64];

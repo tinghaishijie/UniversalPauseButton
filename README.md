@@ -220,7 +220,7 @@ Lossless Scaling has no way to take a new rate while it runs: it reads its setti
 
 - Lossless Scaling is ended by force, because on a normal exit it writes its own settings back over the file. The file as it was before the last change is kept next to it (`Settings.xml.couchswitch.bak`).
 - When Lossless Scaling runs as administrator, ending it needs administrator rights, so CouchSwitch runs a copy of itself with them for this. With Windows set to ask before a program gets those rights, **it asks on every switch that changes the rate**; in that case either run Lossless Scaling without its *Start as administrator* option or leave this setting off.
-- In Xbox Mode the shell can maximize the Lossless Scaling settings panel after startup. When Lossless Scaling is elevated, the one-shot helper handles both the restart and the window at that level. It checks the panel for six seconds and puts it away if it reappears. The log records the final window state. The game and the scaling overlay are left alone.
+- When CouchSwitch restarts Lossless Scaling on the desktop or in Xbox Mode, it watches the settings panel for six seconds from its first appearance and puts it away if it opens. To change settings manually, open the panel after that interval. The helper runs elevated if Lossless Scaling is elevated and logs the final window state. The game and the scaling overlay are left alone.
 - The rate is not checked when the PC starts or wakes, or when the screens are changed by other means than CouchSwitch.
 - Every profile gets the rate, also one you gave a rate of its own. A profile in a fixed-multiplier mode does not use the rate.
 
@@ -471,7 +471,7 @@ Lossless Scaling 运行中无法接收新的帧率，它只在启动时读设置
 
 - Lossless Scaling 是被强制结束的，因为它正常退出时会把自己的设置写回文件，覆盖掉修改。上一次修改前的文件会保留在旁边（`Settings.xml.couchswitch.bak`）。
 - Lossless Scaling 以管理员身份运行时，结束它需要管理员权限，所以 CouchSwitch 会用管理员权限运行自己的一个副本来做这件事。如果 Windows 设置为程序提权前要询问，**每次改帧率的切换都会弹出询问**；这种情况下要么关掉 Lossless Scaling 的“以管理员身份启动”，要么不要打开这个选项。
-- Xbox 模式可能将刚重启的 Lossless Scaling 设置窗口重新最大化。若小黄鸭以管理员身份运行，临时辅助进程会以相应权限负责重启和收起窗口。程序会在窗口出现后观察六秒，自动收起再次弹出的设置窗口并记录最终状态。这个操作只针对小黄鸭主窗口，不影响游戏窗口和补帧画面。
+- 在桌面和 Xbox 模式下，CouchSwitch 重启小黄鸭后，都会从检测到设置窗口起观察六秒，自动收起弹出的设置窗口并记录最终状态。需要手动调整设置时，请等这六秒结束后再打开窗口。若小黄鸭以管理员身份运行，临时辅助进程也会以相应权限运行。这个操作不影响游戏窗口和补帧画面。
 - 开机、唤醒时不会检查帧率；不是通过 CouchSwitch 切换的屏幕变化也不会触发。
 - 每个配置档都会被设成这一档，包括你单独设过帧率的配置档。固定倍数模式的配置档不使用这个值。
 
